@@ -403,3 +403,67 @@ func TestPM2ImportSkipsPM2Modules(t *testing.T) {
 		t.Fatalf("modules-only error = %v", err)
 	}
 }
+
+func TestPM2RuntimeStateDropsShellSessionVariables(t *testing.T) {
+	jlist := `[{"name": "trader", "pm2_env": {"pm_exec_path": "/srv/app/trade.js", "pm_cwd": "/srv/app", "status": "online",
+	  "env": {"OLDPWD": "/srv", "PWD": "/srv/app", "SSH_CLIENT": "192.0.2.1 1 22", "SSH_CONNECTION": "192.0.2.1 1 192.0.2.2 22",
+	    "TERM": "xterm", "XDG_SESSION_ID": "7", "_": "/usr/bin/pm2", "__MISE_SESSION": "opaque", "SHLVL": "2",
+	    "REDIS_URL": "redis://cache:6379"}}}]`
+	original := runPM2JList
+	t.Cleanup(func() { runPM2JList = original })
+	runPM2JList = func() ([]byte, error) { return []byte(jlist), nil }
+	services, _, err := loadPM2Services(linuxImport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trader := findImported(t, services, "trader")
+	if !reflect.DeepEqual(trader.Env, []string{"REDIS_URL=redis://cache:6379"}) {
+		t.Fatalf("env = %q", trader.Env)
+	}
+	if !hasNote(trader, "OLDPWD, PWD, SHLVL, SSH_CLIENT, SSH_CONNECTION, TERM, XDG_SESSION_ID, _, __MISE_SESSION") {
+		t.Fatalf("notes = %v", trader.notes)
+	}
+}
+
+func TestPM2ImportMovesPM2OptionsOutOfArgs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ecosystem.json")
+	data := `{"apps": [
+	  {"name": "trade", "script": "trade.js", "args": ["--redis-url", "redis://cache:6379", "--max-memory-restart", "500M", "--restart-delay=2000", "--no-autorestart", "--verbose"]},
+	  {"name": "both", "script": "both.js", "max_memory_restart": "1G", "args": "--max-memory-restart 500M --port 80"},
+	  {"name": "dangling", "script": "d.js", "args": ["--max-memory-restart", "--port", "80"]},
+	  {"name": "short", "script": "short.js", "args": ["--restart-delay", "-v"]},
+	  {"name": "cron", "script": "cron.js", "cron_restart": "0 2 * * *", "args": ["--cron-restart", "0 4 * * *"]}
+	]}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := linuxImport()
+	options.source = path
+	services, _, err := loadPM2Services(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trade := findImported(t, services, "trade")
+	if !reflect.DeepEqual(trade.Args, []string{"--redis-url", "redis://cache:6379", "--verbose"}) {
+		t.Errorf("trade args = %q", trade.Args)
+	}
+	if trade.MaxMemory != "500M" || trade.RestartSec != "2000ms" || trade.Restart != "no" || !hasNote(trade, "moved --max-memory-restart 500M") {
+		t.Errorf("trade = %#v notes=%v", trade.serviceDeclaration, trade.notes)
+	}
+	both := findImported(t, services, "both")
+	if both.MaxMemory != "1G" || !reflect.DeepEqual(both.Args, []string{"--port", "80"}) || !hasNote(both, "already sets it") {
+		t.Errorf("both = %#v notes=%v", both.serviceDeclaration, both.notes)
+	}
+	dangling := findImported(t, services, "dangling")
+	if !reflect.DeepEqual(dangling.Args, []string{"--max-memory-restart", "--port", "80"}) || dangling.MaxMemory != "" {
+		t.Errorf("dangling = %#v", dangling.serviceDeclaration)
+	}
+	short := findImported(t, services, "short")
+	if !reflect.DeepEqual(short.Args, []string{"--restart-delay", "-v"}) || short.RestartSec != "" {
+		t.Errorf("short = %#v", short.serviceDeclaration)
+	}
+	cron := findImported(t, services, "cron")
+	if cron.CronRestart != "0 2 * * *" || len(cron.Args) != 0 || !hasNote(cron, "already sets it") || hasNote(cron, "into cron_restart") {
+		t.Errorf("cron = %#v, notes = %v", cron.serviceDeclaration, cron.notes)
+	}
+}

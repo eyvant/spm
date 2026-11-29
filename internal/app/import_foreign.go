@@ -341,6 +341,7 @@ func convertPM2App(app map[string]any, baseDir string, appNames map[string]bool,
 	if err != nil {
 		return service, fmt.Errorf("args: %w", err)
 	}
+	args, stray := extractPM2Options(args)
 	interpreterArgs, err := stringList(firstValue(app, "interpreter_args", "node_args"))
 	if err != nil {
 		return service, fmt.Errorf("interpreter_args: %w", err)
@@ -416,13 +417,20 @@ func convertPM2App(app map[string]any, baseDir string, appNames map[string]bool,
 	if cron := firstString(app, "cron_restart", "cron"); cron != "" {
 		service.CronRestart = cron
 	}
+	applyStrayPM2Options(&service, stray, note)
 	applyInstances(&service, instances, options.goos, note)
 
-	env, err := pm2Environment(app, options.envName, runtimeState, appNames)
+	env, session, err := pm2Environment(app, options.envName, runtimeState, appNames)
 	if err != nil {
 		return service, err
 	}
 	service.Env = env
+	if len(session) > 0 {
+		note("dropped shell session variables pm2 inherited: %s", strings.Join(session, ", "))
+	}
+	if runtimeState && len(env) > 0 {
+		note("env comes from the shell pm2 was started in; keep only what the app needs")
+	}
 
 	if user := firstString(app, "user", "uid", "username"); user != "" && !runtimeState {
 		if options.system {
@@ -498,14 +506,41 @@ func applyInstances(service *importedService, instances int, goos string, note f
 		service.CronRestart = ""
 	}
 	service.Instances = instances
+// Variables that describe the login session or interactive shell `pm2 start`
+// ran in rather than the application. They differ between sessions, so the
+// "same as the current environment" check alone does not catch them.
+var sessionVariables = map[string]bool{
+	"PWD": true, "OLDPWD": true, "_": true, "SHLVL": true, "TERM": true, "COLORTERM": true,
+	"SHELL": true, "LOGNAME": true, "MAIL": true, "MOTD_SHOWN": true, "HOSTNAME": true,
+	"LS_COLORS": true, "LESSOPEN": true, "LESSCLOSE": true, "PS1": true, "PS2": true, "PROMPT_COMMAND": true,
+	"LINES": true, "COLUMNS": true, "DISPLAY": true, "WAYLAND_DISPLAY": true, "DBUS_SESSION_BUS_ADDRESS": true,
+	"GPG_TTY": true, "STY": true, "WINDOW": true, "TMUX": true, "TMUX_PANE": true, "WT_SESSION": true, "WT_PROFILE_ID": true,
+	"SESSIONNAME": true, "PROMPT": true, "MISE_SHELL": true,
+}
+
+var sessionVariablePrefixes = []string{"SSH_", "XDG_", "SUDO_", "TERM_", "HIST", "__MISE_", "VSCODE_", "ITERM_", "KITTY_", "ALACRITTY_", "KONSOLE_", "GNOME_TERMINAL_", "VTE_"}
+
+func isSessionVariable(name string) bool {
+	if sessionVariables[name] {
+		return true
+	}
+	for _, prefix := range sessionVariablePrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 }
 
 var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // pm2Environment merges env with env_<name>. Runtime state from pm2 also
-// records the whole shell environment pm2 inherited, so values that match
-// the current environment and pm2's own bookkeeping are dropped.
-func pm2Environment(app map[string]any, envName string, runtimeState bool, appNames map[string]bool) ([]string, error) {
+// records the whole shell environment pm2 inherited, so pm2's bookkeeping,
+// login-session variables and values that match the current environment are
+// dropped; the dropped names are returned so they can be reported.
+func pm2Environment(app map[string]any, envName string, runtimeState bool, appNames map[string]bool) ([]string, []string, error) {
 	values := map[string]string{}
 	merge := func(raw any, key string) error {
 		if raw == nil {
@@ -532,19 +567,23 @@ func pm2Environment(app map[string]any, envName string, runtimeState bool, appNa
 		return nil
 	}
 	if err := merge(app["env"], "env"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if envName != "" {
 		key := "env_" + envName
 		if err := merge(app[key], key); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	var result []string
+	var result, session []string
 	for name, value := range values {
 		if !envNamePattern.MatchString(name) {
 			continue
 		}
+			if isSessionVariable(name) {
+				session = append(session, name)
+				continue
+			}
 		if runtimeState {
 			if appNames[name] || strings.HasPrefix(name, "PM2_") || strings.HasPrefix(name, "pm_") || name == "NODE_APP_INSTANCE" || name == "unique_id" {
 				continue
@@ -556,7 +595,94 @@ func pm2Environment(app map[string]any, envName string, runtimeState bool, appNa
 		result = append(result, name+"="+value)
 	}
 	sort.Strings(result)
-	return result, nil
+	sort.Strings(session)
+	return result, session, nil
+}
+
+// pm2 start options that are recognised when they end up in an app's args.
+// That happens when they are written after the script's own arguments (or
+// after --): pm2 then passes them to the script instead of applying them.
+// Only long pm2-specific names are matched, so ordinary flags stay put.
+var pm2StrayOptions = map[string]bool{ // name -> takes a value
+	"--max-memory-restart":        true,
+	"--restart-delay":             true,
+	"--max-restarts":              true,
+	"--cron-restart":              true,
+	"--exp-backoff-restart-delay": true,
+	"--no-autorestart":            false,
+}
+
+type strayPM2Option struct{ name, value string }
+
+func extractPM2Options(args []string) ([]string, []strayPM2Option) {
+	var kept []string
+	var stray []strayPM2Option
+	for i := 0; i < len(args); i++ {
+		name, value, inline := strings.Cut(args[i], "=")
+		takesValue, known := pm2StrayOptions[name]
+		switch {
+		case !known || inline && !takesValue:
+			kept = append(kept, args[i])
+		case !takesValue:
+			stray = append(stray, strayPM2Option{name: name})
+		case inline:
+			stray = append(stray, strayPM2Option{name, value})
+		case i+1 < len(args) && !strings.HasPrefix(args[i+1], "-"):
+			stray = append(stray, strayPM2Option{name, args[i+1]})
+			i++
+		default:
+			kept = append(kept, args[i])
+		}
+	}
+	return kept, stray
+}
+
+// applyStrayPM2Options maps pm2 options found in args, unless the app's own
+// configuration already set the same thing.
+func applyStrayPM2Options(service *importedService, stray []strayPM2Option, note func(string, ...any)) {
+	for _, option := range stray {
+		original := option.name
+		if option.value != "" {
+			original += " " + option.value
+		}
+		moved := func(field string) {
+			note("moved %s out of the script's args into %s; pm2 had passed it to the script instead of applying it", original, field)
+		}
+		switch option.name {
+		case "--max-memory-restart":
+			if size := normalizePM2Memory(option.value); size != "" && service.MaxMemory == "" {
+				service.MaxMemory = size
+				moved("max_memory")
+				continue
+			}
+		case "--restart-delay":
+			if delay, err := strconv.Atoi(option.value); err == nil && delay > 0 && service.RestartSec == "" {
+				service.RestartSec = strconv.Itoa(delay) + "ms"
+				moved("restart_sec")
+				continue
+			}
+		case "--max-restarts":
+			if count, err := strconv.Atoi(option.value); err == nil && count > 0 && service.StartLimitBurst == "" {
+				service.StartLimitBurst = strconv.Itoa(count)
+				moved("start_limit_burst")
+				continue
+			}
+		case "--cron-restart":
+			if service.CronRestart == "" {
+				service.CronRestart = option.value
+				moved("cron_restart")
+				continue
+			}
+		case "--no-autorestart":
+			service.Restart = "no"
+			moved("restart")
+			continue
+		case "--exp-backoff-restart-delay":
+			note("removed %s from the script's args; exponential backoff is not supported", original)
+			continue
+		}
+		note("removed %s from the script's args; the app's pm2 configuration already sets it or the value is invalid", original)
+	}
 }
 
 func pm2DefaultInterpreter(script string) string {
