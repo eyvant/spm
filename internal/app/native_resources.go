@@ -71,10 +71,10 @@ func setNativeDeclarationValue(service *serviceDeclaration, table, key, raw stri
 		}
 		rate, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil || rate == 0 || rate > 10000 {
-			return fmt.Errorf("Job Object cpu_rate must be an integer from 1 to 10000")
+			return fmt.Errorf("cpu_rate for a Job Object must be an integer from 1 to 10000")
 		}
 		if service.WindowsJobCPURate != 0 {
-			return fmt.Errorf("Job Object cpu_rate is set more than once")
+			return fmt.Errorf("cpu_rate for a Job Object is set more than once")
 		}
 		service.WindowsJobCPURate = uint32(rate)
 		return nil

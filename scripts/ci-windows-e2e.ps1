@@ -258,6 +258,11 @@ $accountLine
     $plan = (Invoke-Spm @('apply', '--dry-run', $toml) -Capture) -join "`n"
     if ($plan -notmatch "create`t$([regex]::Escape($declared))") { throw "Unexpected plan: $plan" }
     Invoke-Spm @('apply', $toml) | Out-Null
+    $declaredRow = Get-SpmRow $declared
+    if ($null -eq $declaredRow -or [int]$declaredRow.pid -ne 0 -or $declaredRow.enabled -ne 'disabled') {
+        throw "Disabled declaration did not stay stopped: $($declaredRow | ConvertTo-Json -Compress)"
+    }
+    Invoke-Spm @('start', $declared) | Out-Null
     Wait-Running $declared
     $diff = (Invoke-Spm @('diff', $toml) -Capture) -join "`n"
     if ($diff -notmatch "unchanged`t$([regex]::Escape($declared))") { throw "Unexpected diff: $diff" }

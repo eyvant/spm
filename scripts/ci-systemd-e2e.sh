@@ -182,6 +182,9 @@ EOF
 "$SPM" --system validate "$TOML"
 "$SPM" --system apply --dry-run "$TOML" | grep -F $'create\t'"$DECLARED"
 "$SPM" --system apply "$TOML"
+test "$(systemctl show -p ActiveState --value "spm-$DECLARED.service")" = inactive
+test "$(systemctl is-enabled "spm-$DECLARED.service" || true)" = disabled
+"$SPM" --system start "$DECLARED"
 systemctl is-active --quiet "spm-$DECLARED.service"
 test -f "/etc/systemd/system/spm-$DECLARED_SCHEDULE.timer"
 test "$(systemctl is-enabled "spm-$DECLARED_SCHEDULE.timer" || true)" = disabled

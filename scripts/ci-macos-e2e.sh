@@ -161,6 +161,9 @@ EOF
   command_spm validate "$TOML"
   command_spm apply --dry-run "$TOML" | grep -F $'create\t'"$DECLARED"
   command_spm apply "$TOML"
+  test ! -e "$DATA_ROOT/services/$DECLARED/state.json"
+  test ! -e "$PLIST_DIR/com.eyvant.spm.$DECLARED.plist"
+  command_spm start "$DECLARED"
   wait_running "$DECLARED"
   command_spm diff "$TOML" | grep -F $'unchanged\t'"$DECLARED"
 fi

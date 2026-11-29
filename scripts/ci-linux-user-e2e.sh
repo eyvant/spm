@@ -89,6 +89,9 @@ EOF
 "$SPM" validate "$TOML"
 "$SPM" apply --dry-run "$TOML" | grep -F $'create\t'"$DECLARED"
 "$SPM" apply "$TOML"
+test "$(systemctl --user show -p ActiveState --value "spm-$DECLARED.service")" = inactive
+test "$(systemctl --user is-enabled "spm-$DECLARED.service" || true)" = disabled
+"$SPM" start "$DECLARED"
 systemctl --user is-active --quiet "spm-$DECLARED.service"
 "$SPM" diff "$TOML" | grep -F $'unchanged\t'"$DECLARED"
 
