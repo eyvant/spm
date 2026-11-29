@@ -34,6 +34,13 @@ type fakeRunner struct {
 }
 
 func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--spm-test-handoff-child" {
+		for range 600 {
+			fmt.Fprintln(os.Stdout, "handoff probe")
+			time.Sleep(100 * time.Millisecond)
+		}
+		os.Exit(0)
+	}
 	directory, err := os.MkdirTemp("", "spm-test-path-*")
 	if err != nil {
 		panic(err)

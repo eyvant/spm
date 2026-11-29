@@ -21,20 +21,34 @@ func handoffLayout(t *testing.T, name string) Layout {
 	}
 	root, _ = filepath.Abs(root)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	ping, err := exec.LookPath("ping.exe")
+	executable, err := os.Executable()
 	if err != nil {
-		t.Skipf("ping.exe unavailable: %v", err)
+		t.Fatal(err)
 	}
 	l := Layout{Root: root}
 	if err := os.MkdirAll(l.ServiceDir(name), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	config := Config{Version: StateVersion, Name: name, Cwd: root, Command: []string{ping, "-n", "120", "127.0.0.1"}, Restart: "no", RestartSec: "1s", Enabled: true}
+	config := Config{Version: StateVersion, Name: name, Cwd: root, Command: []string{executable, "--spm-test-handoff-child"}, Restart: "no", RestartSec: "1s", Enabled: true}
 	data, _ := json.Marshal(config)
 	if err := os.WriteFile(l.ConfigPath(name), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func startHandoffStranger(t *testing.T) *exec.Cmd {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "--spm-test-handoff-child")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	return cmd
 }
 
 func superviseAsync(l Layout, name string) chan error {
@@ -148,12 +162,7 @@ func TestSupervisorDetachWithoutHolderTerminatesProcess(t *testing.T) {
 func TestAdoptRejectsProcessOutsideTheJob(t *testing.T) {
 	const name = "stranger"
 	l := handoffLayout(t, name)
-	ping, _ := exec.LookPath("ping.exe")
-	stranger := exec.Command(ping, "-n", "30", "127.0.0.1")
-	if err := stranger.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stranger.Process.Kill(); _, _ = stranger.Process.Wait() })
+	stranger := startHandoffStranger(t)
 	// A job exists under the service's name, but the PID is not in it.
 	job, err := createJob(l, name)
 	if err != nil {
@@ -186,12 +195,7 @@ func TestJobNameScopesByRootAndNamespace(t *testing.T) {
 func TestSuperviseRefusesProcessItCannotTakeOver(t *testing.T) {
 	const name = "refuse"
 	l := handoffLayout(t, name)
-	ping, _ := exec.LookPath("ping.exe")
-	stranger := exec.Command(ping, "-n", "30", "127.0.0.1")
-	if err := stranger.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stranger.Process.Kill(); _, _ = stranger.Process.Wait() })
+	stranger := startHandoffStranger(t)
 	job, err := createJob(l, name) // held, as during a handoff
 	if err != nil {
 		t.Fatal(err)

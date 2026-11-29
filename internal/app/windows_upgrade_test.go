@@ -16,15 +16,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// startFakeSpmProcess runs a long-lived copy of ping.exe named spm.exe, which
-// looks like a scheduler daemon by image name.
+// startFakeSpmProcess runs the test probe under the requested image name.
 func startFakeSpmProcess(t *testing.T, name string) *exec.Cmd {
 	t.Helper()
-	ping, err := exec.LookPath("ping.exe")
+	executable, err := os.Executable()
 	if err != nil {
-		t.Skipf("ping.exe unavailable: %v", err)
+		t.Fatal(err)
 	}
-	data, err := os.ReadFile(ping)
+	data, err := os.ReadFile(executable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +31,7 @@ func startFakeSpmProcess(t *testing.T, name string) *exec.Cmd {
 	if err := os.WriteFile(path, data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(path, "-n", "60", "127.0.0.1")
+	cmd := exec.Command(path, "--spm-test-handoff-child")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +152,9 @@ func TestUpgradeRuntimeReportFile(t *testing.T) {
 // A supervisor upgrade hands a running user service to a new supervisor
 // without stopping it: same service process, new supervisor process.
 func TestWindowsSupervisorUpgradeHandsServiceOver(t *testing.T) {
-	ping, err := exec.LookPath("ping.exe")
+	executable, err := os.Executable()
 	if err != nil {
-		t.Skipf("ping.exe unavailable: %v", err)
+		t.Fatal(err)
 	}
 	root, err := filepath.Abs(localTempDir(t))
 	if err != nil {
@@ -163,7 +162,7 @@ func TestWindowsSupervisorUpgradeHandsServiceOver(t *testing.T) {
 	}
 	var output bytes.Buffer
 	b := &windowsBackend{root: root, stdout: &output, stderr: io.Discard}
-	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", "--", ping, "-n", "120", "127.0.0.1"}); err != nil {
+	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", "--", executable, "--spm-test-handoff-child"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.stop("probe") })
@@ -183,11 +182,11 @@ func TestWindowsSupervisorUpgradeHandsServiceOver(t *testing.T) {
 	if after.SupervisorPID == before.SupervisorPID || windowsProcessAlive(before.SupervisorPID) {
 		t.Fatalf("supervisor was not replaced: %d -> %d", before.SupervisorPID, after.SupervisorPID)
 	}
-	// The output pipe moved with the service: what ping prints after the
+	// The output pipe moved with the service: what the probe prints after the
 	// handoff still reaches service.log.
 	countReplies := func() int {
 		data, _ := os.ReadFile(b.logPath("probe"))
-		return strings.Count(string(data), "127.0.0.1:")
+		return strings.Count(string(data), "handoff probe")
 	}
 	handedOver := countReplies()
 	deadline := time.Now().Add(10 * time.Second)
@@ -218,31 +217,27 @@ func TestWindowsSupervisorUpgradeHandsServiceOver(t *testing.T) {
 // When the new supervisor cannot start, the upgrade fails without restarting
 // the service: the previous supervisor takes the same process back.
 func TestWindowsSupervisorHandoffRollsBackWhenNewSupervisorFails(t *testing.T) {
-	ping, err := exec.LookPath("ping.exe")
+	executable, err := os.Executable()
 	if err != nil {
-		t.Skipf("ping.exe unavailable: %v", err)
+		t.Fatal(err)
 	}
 	root, err := filepath.Abs(localTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := &windowsBackend{root: root, stdout: io.Discard, stderr: io.Discard}
-	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", "--", ping, "-n", "120", "127.0.0.1"}); err != nil {
+	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", "--", executable, "--spm-test-handoff-child"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.stop("probe") })
 	before := b.readState("probe")
 
-	// A "new" spm-supervisor that exits immediately.
+	// A "new" spm-supervisor Windows cannot start.
 	broken := filepath.Join(root, "broken-runtime")
 	if err := os.MkdirAll(broken, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(ping)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(broken, "spm-supervisor.exe"), data, 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(broken, "spm-supervisor.exe"), []byte("invalid executable"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SPM_RUNTIME_DIR", broken)
