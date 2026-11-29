@@ -786,7 +786,8 @@ spm apply spm.toml
   (plus `env_<NAME>` with `--env NAME`), `instances`, `autorestart`,
   `restart_delay`, `max_restarts`, `max_memory_restart`, and `cron_restart`.
   When it reads live state, it drops the shell environment that pm2 inherited,
-  and it imports stopped apps as disabled.
+  and it imports stopped apps as disabled. pm2's own modules, such as
+  `pm2-logrotate`, are skipped and listed.
 - **supervisor** reads every `[program:x]` section and follows `[include]`.
   Without a path it searches where supervisord does, in the same order:
   `../etc/supervisord.conf` and `../supervisord.conf` next to the

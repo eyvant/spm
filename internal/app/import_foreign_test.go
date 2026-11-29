@@ -376,3 +376,30 @@ func TestImportSupervisorWithoutPathUsesDiscoveredConfig(t *testing.T) {
 		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }
+
+func TestPM2ImportSkipsPM2Modules(t *testing.T) {
+	jlist := `[
+	  {"name": "pm2-logrotate", "pm2_env": {"pm_exec_path": "/root/.pm2/modules/pm2-logrotate/node_modules/pm2-logrotate/app.js", "pm_cwd": "/root/.pm2/modules/pm2-logrotate/node_modules/pm2-logrotate", "pmx_module": true, "status": "online", "env": {}}},
+	  {"name": "api", "pm2_env": {"pm_exec_path": "/srv/api/server.js", "pm_cwd": "/srv/api", "pmx_module": false, "status": "online", "env": {}}}
+	]`
+	original := runPM2JList
+	t.Cleanup(func() { runPM2JList = original })
+	runPM2JList = func() ([]byte, error) { return []byte(jlist), nil }
+	var stdout, stderr strings.Builder
+	if err := Run([]string{"import", "pm2"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stdout.String(), "logrotate") || !strings.Contains(stdout.String(), `name = "api"`) {
+		t.Fatalf("declarations:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "Skipped pm2 modules: pm2-logrotate") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+
+	runPM2JList = func() ([]byte, error) {
+		return []byte(`[{"name":"pm2-logrotate","pm2_env":{"pm_exec_path":"/m/app.js","pmx_module":true,"env":{}}}]`), nil
+	}
+	if err := Run([]string{"import", "pm2"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "no pm2 programs") {
+		t.Fatalf("modules-only error = %v", err)
+	}
+}

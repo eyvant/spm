@@ -29,6 +29,7 @@ type foreignImportOptions struct {
 	force   bool
 	system  bool
 	goos    string
+	stderr  io.Writer
 }
 
 // Hooks that reach outside the process, replaced in tests.
@@ -62,6 +63,7 @@ func importForeign(args []string, stdout, stderr io.Writer, system bool) error {
 	}
 	options.system = system
 	options.goos = runtime.GOOS
+	options.stderr = stderr
 	var services []importedService
 	var source string
 	if kind == "pm2" {
@@ -195,6 +197,21 @@ func loadPM2Services(options foreignImportOptions) ([]importedService, string, e
 		if name, ok := app["name"].(string); ok {
 			appNames[name] = true
 		}
+	}
+	// pm2 modules (pm2 install pm2-logrotate, ...) run inside pm2 as
+	// processes but belong to pm2 itself, not to the user's applications.
+	var modules []string
+	kept := apps[:0]
+	for _, app := range apps {
+		if app["pmx_module"] == true {
+			modules = append(modules, firstString(app, "name"))
+			continue
+		}
+		kept = append(kept, app)
+	}
+	apps = kept
+	if len(modules) > 0 && options.stderr != nil {
+		fmt.Fprintf(options.stderr, "Skipped pm2 modules: %s\n", strings.Join(modules, ", "))
 	}
 	var services []importedService
 	used := map[string]bool{}
