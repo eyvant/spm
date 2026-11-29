@@ -34,6 +34,10 @@ func Supervise(l Layout, name string) error {
 		events.Printf("supervisor %d cannot read the service configuration: %v", os.Getpid(), err)
 		return fmt.Errorf("read supervisor config: %w", err)
 	}
+	memoryLimit, err := ParseMemoryLimit(config.MaxMemory)
+	if err != nil {
+		return err
+	}
 	previous := l.ReadState(name)
 	if previous.SupervisorPID > 0 && previous.SupervisorPID != os.Getpid() {
 		return fmt.Errorf("service %s is already supervised by process %d", name, previous.SupervisorPID)
@@ -46,7 +50,7 @@ func Supervise(l Layout, name string) error {
 	defer output.Close()
 	build := common.BuildID()
 	state := State{Version: StateVersion, Name: name, Status: "starting", SupervisorPID: os.Getpid(), Build: build}
-	adopted, adoptErr := adopt(l, name, previous.PID)
+	adopted, adoptErr := adopt(l, name, previous.PID, memoryLimit, config.JobCPURate)
 	if adopted != nil {
 		state.Restarts, state.StartedAt = previous.Restarts, previous.StartedAt
 		if previous.OutputHolder > 0 {

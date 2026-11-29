@@ -99,10 +99,41 @@ func createJob(l Layout, name string) (windows.Handle, error) {
 }
 
 func setKillOnClose(job windows.Handle) error {
+	return setJobMemoryLimit(job, 0)
+}
+
+func setJobMemoryLimit(job windows.Handle, limit uint64) error {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if limit != 0 {
+		if uint64(uintptr(limit)) != limit {
+			return fmt.Errorf("job memory limit exceeds address size: %d bytes", limit)
+		}
+		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
+		info.JobMemoryLimit = uintptr(limit)
+	}
 	_, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 	return err
+}
+
+func setJobCPURate(job windows.Handle, rate uint32) error {
+	if rate == 0 {
+		return nil
+	}
+	if rate > 10000 {
+		return fmt.Errorf("job CPU rate must be from 1 to 10000")
+	}
+	const enable = 0x1
+	const hardCap = 0x4
+	info := struct {
+		ControlFlags uint32
+		CPURate      uint32
+	}{ControlFlags: enable | hardCap, CPURate: rate}
+	_, err := windows.SetInformationJobObject(job, windows.JobObjectCpuRateControlInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	if err != nil {
+		return fmt.Errorf("set Job Object CPU rate to %d: %w", rate, err)
+	}
+	return nil
 }
 
 // ProcessInJob reports whether process runs inside job.
@@ -140,6 +171,10 @@ func newChild(pid int, process, job windows.Handle) *child {
 }
 
 func startChild(l Layout, name string, config Config) (*child, error, error) {
+	limit, err := ParseMemoryLimit(config.MaxMemory)
+	if err != nil {
+		return nil, nil, err
+	}
 	read, write, err := newOutputPipe()
 	if err != nil {
 		return nil, nil, err
@@ -150,6 +185,12 @@ func startChild(l Layout, name string, config Config) (*child, error, error) {
 	cmd.Stdout, cmd.Stderr = write, write
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	requiresJob := limit != 0 || config.JobCPURate != 0
+	if requiresJob {
+		// Install the job limits before the service can allocate memory or
+		// start descendants, which must inherit the same job.
+		cmd.SysProcAttr.CreationFlags = windows.CREATE_SUSPENDED
+	}
 	startErr := cmd.Start()
 	// The child has its own copy now; closing this one lets the pipe break
 	// once the child and everything it started have exited.
@@ -170,14 +211,58 @@ func startChild(l Layout, name string, config Config) (*child, error, error) {
 	_ = cmd.Process.Release()
 	job, jobErr := createJob(l, name)
 	if jobErr == nil {
-		if err := windows.AssignProcessToJobObject(job, process); err != nil {
+		if limit != 0 {
+			jobErr = setJobMemoryLimit(job, limit)
+		}
+		if jobErr == nil {
+			jobErr = setJobCPURate(job, config.JobCPURate)
+		}
+		if jobErr == nil {
+			jobErr = windows.AssignProcessToJobObject(job, process)
+		}
+		if jobErr != nil {
 			_ = windows.CloseHandle(job)
-			job, jobErr = 0, err
+			job = 0
 		}
 	}
 	started := newChild(pid, process, job)
 	started.output = read
+	if requiresJob {
+		if jobErr == nil {
+			jobErr = resumeInitialThread(uint32(pid))
+		}
+		if jobErr != nil {
+			started.kill()
+			<-started.done
+			started.close()
+			return nil, nil, fmt.Errorf("start under Job Object resource limits: %w", jobErr)
+		}
+	}
 	return started, jobErr, nil
+}
+
+// os/exec closes the initial thread handle even for CREATE_SUSPENDED. The
+// suspended process has only its initial thread, which we reopen by ID.
+func resumeInitialThread(pid uint32) error {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(snapshot)
+	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
+	for err := windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
+		if entry.OwnerProcessID != pid {
+			continue
+		}
+		thread, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
+		if err != nil {
+			return err
+		}
+		defer windows.CloseHandle(thread)
+		_, err = windows.ResumeThread(thread)
+		return err
+	}
+	return fmt.Errorf("cannot find initial thread of process %d", pid)
 }
 
 // errNothingToAdopt means there is no detached process to take over: no
@@ -189,7 +274,7 @@ var errNothingToAdopt = errors.New("nothing to take over")
 // accepts the process only while it runs inside this service's job, so a
 // recycled PID is never adopted. An error other than errNothingToAdopt means
 // a live process is waiting in the job but cannot be taken over.
-func adopt(l Layout, name string, pid int) (*child, error) {
+func adopt(l Layout, name string, pid int, memoryLimit uint64, cpuRate uint32) (*child, error) {
 	if pid <= 0 {
 		return nil, fmt.Errorf("%w: no process recorded", errNothingToAdopt)
 	}
@@ -220,8 +305,11 @@ func adopt(l Layout, name string, pid int) (*child, error) {
 	if !ProcessInJob(process, job) {
 		return fail(fmt.Errorf("process %d is not in job %s", pid, l.JobName(name)))
 	}
-	if err := setKillOnClose(job); err != nil {
+	if err := setJobMemoryLimit(job, memoryLimit); err != nil {
 		return fail(fmt.Errorf("configure job: %w", err))
+	}
+	if err := setJobCPURate(job, cpuRate); err != nil {
+		return fail(err)
 	}
 	return newChild(pid, process, job), nil
 }

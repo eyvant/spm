@@ -26,6 +26,8 @@ type Config struct {
 	EnvFile          string   `json:"env_file,omitempty"`
 	Restart          string   `json:"restart"`
 	RestartSec       string   `json:"restart_sec"`
+	MaxMemory        string   `json:"max_memory,omitempty"`
+	JobCPURate       uint32   `json:"job_cpu_rate,omitempty"`
 	Enabled          bool     `json:"enabled"`
 	RunAs            string   `json:"run_as,omitempty"`
 	After            []string `json:"after,omitempty"`

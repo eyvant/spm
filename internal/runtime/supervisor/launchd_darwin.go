@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,10 @@ var forwardedSignals = []os.Signal{unix.SIGTERM, unix.SIGINT, unix.SIGHUP, unix.
 // launchd tracks, stays the same, the service stays its child, and the output
 // pipe is inherited by the new image.
 func RunLaunchd(l Layout, name, adoptSpec string) error {
+	return runLaunchd(l, name, adoptSpec, memorySampleInterval)
+}
+
+func runLaunchd(l Layout, name, adoptSpec string, sampleInterval time.Duration) error {
 	events := common.OpenEventLog(l.EventLogPath(name), os.Stderr)
 	defer events.Close()
 	// launchd discards the supervisor's own stdout and stderr; a crash
@@ -74,6 +79,11 @@ func RunLaunchd(l Layout, name, adoptSpec string) error {
 		events.Printf("supervisor %d cannot read the service configuration: %v", os.Getpid(), err)
 		return err
 	}
+	memoryLimit, err := ParseMemoryLimit(config.MaxMemory)
+	if err != nil {
+		events.Printf("invalid memory limit: %v", err)
+		return err
+	}
 	output, err := common.OpenRotatingLog(l.LogPath(name), common.DefaultLogMaxBytes, common.DefaultLogBackups)
 	if err != nil {
 		events.Printf("supervisor %d cannot open %s: %v", os.Getpid(), l.LogPath(name), err)
@@ -83,27 +93,51 @@ func RunLaunchd(l Layout, name, adoptSpec string) error {
 
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, append([]os.Signal{unix.SIGCHLD}, forwardedSignals...)...)
+	defer signal.Stop(signals)
 	build := common.BuildID()
 	state := State{Version: StateVersion, Name: name, Status: "running", SupervisorPID: os.Getpid(), Build: build}
+	if adoptSpec != "" {
+		state.Restarts = l.ReadState(name).Restarts
+	}
+	for {
+		restart, err := runLaunchdChild(l, name, adoptSpec, config, events, output, &state, signals, memoryLimit, sampleInterval)
+		if !restart {
+			return err
+		}
+		adoptSpec = ""
+		state.Restarts++
+	}
+}
+
+func runLaunchdChild(l Layout, name, adoptSpec string, config Config, events *common.EventLog, output *common.RotatingLog, state *State, signals <-chan os.Signal, memoryLimit uint64, sampleInterval time.Duration) (bool, error) {
+	// A separate group lets a memory-triggered restart clean up descendants
+	// before the next run, even though the supervisor remains under launchd.
+	grouped := memoryLimit != 0
 	var pid, read int
+	var err error
 	if adoptSpec != "" {
 		var started time.Time
 		pid, read, started, err = parseAdopt(adoptSpec)
 		if err != nil {
 			events.Printf("supervisor %d cannot take over: %v", os.Getpid(), err)
-			return err
+			return false, err
 		}
+		group, _ := unix.Getpgid(pid)
+		grouped = grouped && group == pid
 		state.StartedAt = started
-		events.Printf("supervisor %d (build %s) took over running process %d", os.Getpid(), build, pid)
+		events.Printf("supervisor %d (build %s) took over running process %d", os.Getpid(), state.Build, pid)
 	} else {
 		var write *os.File
 		read, write, err = newOutputPipe()
 		if err != nil {
 			events.Printf("start failed: %v", err)
-			return err
+			return false, err
 		}
 		cmd := exec.Command(config.Command[0], config.Command[1:]...)
 		cmd.Stdout, cmd.Stderr = write, write
+		if grouped {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		}
 		events.Printf("starting %s", strings.Join(config.Command, " "))
 		startErr := cmd.Start()
 		// The child has its own copy now; closing this one lets the pipe
@@ -113,8 +147,8 @@ func RunLaunchd(l Layout, name, adoptSpec string) error {
 			_ = unix.Close(read)
 			events.Printf("start failed: %v", startErr)
 			state.Status, state.Error, state.SupervisorPID, state.StoppedAt = "failed", startErr.Error(), 0, time.Now()
-			_ = l.WriteState(state)
-			return startErr
+			_ = l.WriteState(*state)
+			return false, startErr
 		}
 		pid, state.StartedAt = cmd.Process.Pid, time.Now()
 		// The supervisor reaps the child itself (see reap), also after a
@@ -122,15 +156,35 @@ func RunLaunchd(l Layout, name, adoptSpec string) error {
 		_ = cmd.Process.Release()
 	}
 	state.PID = pid
-	_ = l.WriteState(state)
+	state.Status, state.Error, state.StoppedAt, state.ExitCode = "running", "", time.Time{}, nil
+	_ = l.WriteState(*state)
 
 	pump := newOutputPump(read, output)
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	var memorySamples <-chan time.Time
+	if memoryLimit != 0 {
+		sampler := time.NewTicker(sampleInterval)
+		defer sampler.Stop()
+		memorySamples = sampler.C
+	}
+	target := pid
+	if grouped {
+		target = -pid
+	}
 	stopping := false
+	memoryRestart := false
+	sampleFailed := false
 	for {
 		if code, sig, exited := reap(pid); exited {
-			return finishLaunchd(l, events, output, pump, state, code, sig, stopping)
+			if grouped {
+				_ = unix.Kill(target, unix.SIGKILL)
+			}
+			if memoryRestart && !stopping {
+				pump.finish()
+				return true, nil
+			}
+			return false, finishLaunchd(l, events, output, pump, *state, code, sig, stopping)
 		}
 		select {
 		case received := <-signals:
@@ -142,15 +196,50 @@ func RunLaunchd(l Layout, name, adoptSpec string) error {
 				stopping = true
 			}
 			events.Printf("passing %s on to process %d", unix.SignalName(sig), pid)
-			_ = unix.Kill(pid, sig)
+			_ = unix.Kill(target, sig)
 		case <-ticker.C:
+			if stopping || memoryRestart {
+				continue
+			}
 			control, ok := l.TakeControl(name)
 			if ok && control.Action == "reexec" {
 				// On success this does not return.
 				reexecLaunchd(l, name, events, pump, read, pid, state.StartedAt, control.Executable)
 			}
+		case <-memorySamples:
+			if stopping || memoryRestart {
+				continue
+			}
+			rss, err := processResidentMemory(pid)
+			if err != nil {
+				if !sampleFailed {
+					events.Printf("cannot sample memory for process %d: %v", pid, err)
+				}
+				sampleFailed = true
+				continue
+			}
+			sampleFailed = false
+			if rss > memoryLimit {
+				events.Printf("process %d exceeded max_memory (%d > %d bytes), restarting", pid, rss, memoryLimit)
+				if err := unix.Kill(target, unix.SIGKILL); err == nil {
+					memoryRestart = true
+				} else if err != unix.ESRCH {
+					events.Printf("cannot stop process %d after memory limit: %v", pid, err)
+				}
+			}
 		}
 	}
+}
+
+func processResidentMemory(pid int) (uint64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/bin/ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return 0, err
+	}
+	kib, err := strconv.ParseUint(strings.TrimSpace(string(output)), 10, 54)
+	return kib << 10, err
 }
 
 // reap reports whether the service has exited, with its exit code or the
