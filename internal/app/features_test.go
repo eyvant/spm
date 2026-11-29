@@ -27,7 +27,7 @@ func writeUnit(t *testing.T, a *application, filename string) {
 
 func startInstances(t *testing.T, a *application, count string) {
 	t.Helper()
-	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--instances", count, "--env", "PORT=300{{instance}}", "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--instances", count, "--env", "PORT=300{{instance}}", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -147,9 +147,9 @@ func TestStartInstancesInstallsTemplate(t *testing.T) {
 func TestInstancesRejectUnsupportedCombinations(t *testing.T) {
 	a, _ := newTestApplication(t, &fakeRunner{})
 	for _, args := range [][]string{
-		{"--name", "api", "--cwd", a.unitDir, "--instances", "2", "--cron-restart", "0 * * * *", "--", "go", "version"},
-		{"--name", "api", "--cwd", a.unitDir, "--instances", "2", "--health-tcp", "127.0.0.1:1", "--", "go", "version"},
-		{"--name", "api", "--cwd", a.unitDir, "--instances", "2", "--type", "forking", "--pid-file", "/run/api.pid", "--", "go", "version"},
+		{"--name", "api", "--cwd", a.unitDir, "--instances", "2", "--cron-restart", "0 * * * *", "go", "--", "version"},
+		{"--name", "api", "--cwd", a.unitDir, "--instances", "2", "--health-tcp", "127.0.0.1:1", "go", "--", "version"},
+		{"--name", "api", "--cwd", a.unitDir, "--instances", "2", "--type", "forking", "--pid-file", "/run/api.pid", "go", "--", "version"},
 	} {
 		if err := a.start(args); err == nil {
 			t.Errorf("start(%v) unexpectedly succeeded", args)
@@ -208,7 +208,7 @@ func TestForceReplacesTemplateWithPlainService(t *testing.T) {
 	a, _ := newTestApplication(t, runner)
 	startInstances(t, a, "2")
 	runner.calls = nil
-	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--force", "--instances", "0", "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--force", "--instances", "0", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	if a.isTemplate("api") {
@@ -350,7 +350,7 @@ func TestRestartBackoffAndTimezoneFlags(t *testing.T) {
 	addFakeExecutableToPath(t, "systemctl")
 	runner := &fakeRunner{}
 	a, _ := newTestApplication(t, runner)
-	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--restart-max-delay", "2min", "--restart-steps", "8", "--cron-restart", "0 4 * * *", "--timezone", "Asia/Singapore", "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--restart-max-delay", "2min", "--restart-steps", "8", "--cron-restart", "0 4 * * *", "--timezone", "Asia/Singapore", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	unit, _ := os.ReadFile(a.unitPath("api"))
@@ -364,10 +364,10 @@ func TestRestartBackoffAndTimezoneFlags(t *testing.T) {
 	if got := a.readSchedule("api"); got != "restart: 0 4 * * * Asia/Singapore" {
 		t.Errorf("readSchedule() = %q", got)
 	}
-	if err := a.start([]string{"--name", "other", "--cwd", a.unitDir, "--timezone", "UTC", "--", "go", "version"}); err == nil {
+	if err := a.start([]string{"--name", "other", "--cwd", a.unitDir, "--timezone", "UTC", "go", "--", "version"}); err == nil {
 		t.Error("--timezone without --cron-restart unexpectedly succeeded")
 	}
-	options, err := parseStart([]string{"--restart-max-delay", "1min", "--", "go", "version"})
+	options, err := parseStart([]string{"--restart-max-delay", "1min", "go", "--", "version"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ func TestRestartBackoffAndTimezoneFlags(t *testing.T) {
 }
 
 func TestScheduleTimezone(t *testing.T) {
-	options, err := parseSchedule([]string{"--cron", "30 9 * * 1-5", "--timezone", "Asia/Singapore", "--", "go", "version"})
+	options, err := parseSchedule([]string{"--cron", "30 9 * * 1-5", "--timezone", "Asia/Singapore", "go", "--", "version"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,9 +389,9 @@ func TestScheduleTimezone(t *testing.T) {
 		t.Fatalf("timer comments:\n%s", timer)
 	}
 	for _, args := range [][]string{
-		{"--interval", "5min", "--timezone", "UTC", "--", "go", "version"},
-		{"--cron", "0 * * * *", "--instances", "2", "--", "go", "version"},
-		{"--cron", "0 * * * *", "--type", "notify", "--", "go", "version"},
+		{"--interval", "5min", "--timezone", "UTC", "go", "--", "version"},
+		{"--cron", "0 * * * *", "--instances", "2", "go", "--", "version"},
+		{"--cron", "0 * * * *", "--type", "notify", "go", "--", "version"},
 	} {
 		if _, err := parseSchedule(args); err == nil {
 			t.Errorf("parseSchedule(%v) unexpectedly succeeded", args)

@@ -200,11 +200,11 @@ The default scope is per-user on all platforms:
 Windows system services can select an account:
 
 ```powershell
-spm --system start --user LocalService --name api -- .\api.exe
-spm --system start --user NetworkService --name proxy -- .\proxy.exe
-spm --system start --user 'DOMAIN\svc-api' --name api -- .\api.exe
-spm --system start --user 'DOMAIN\svc-api$' --name api -- .\api.exe
-spm --system start --user 'NT SERVICE\spm-api' --name api -- .\api.exe
+spm --system start --user LocalService --name api .\api.exe
+spm --system start --user NetworkService --name proxy .\proxy.exe
+spm --system start --user 'DOMAIN\svc-api' --name api .\api.exe
+spm --system start --user 'DOMAIN\svc-api$' --name api .\api.exe
+spm --system start --user 'NT SERVICE\spm-api' --name api .\api.exe
 ```
 
 Aliases for `SYSTEM`, `LocalSystem`, `LocalService`, and `NetworkService` are
@@ -233,6 +233,15 @@ spm start my-server
 spm delete my-server
 ```
 
+Start several registered services in order with `spm start api worker`, or use
+`spm start all` to start every registered service. Each service uses its saved
+configuration. `spm run` accepts the same selectors and only runs registered
+services.
+
+Commands that accept service lists also accept `all` by itself. Service names
+are processed once in the order given. Batch lifecycle commands continue
+after individual failures and return a nonzero exit code if any target failed.
+
 For services that must survive logout and start after a reboot, run this once:
 
 ```bash
@@ -249,11 +258,18 @@ spm detects whether user lingering is already enabled and only prints a reminder
 spm start app.js --name api
 ```
 
-Use the explicit command form when the application needs arguments:
+Put application arguments after `--`:
 
 ```bash
-spm start --name api -- node app.js --port 3000
+spm start app.js --name api -- --port 3000
 ```
+
+`spm start app.js worker.js` starts two scripts. With multiple scripts, any
+arguments after `--` are passed to each script, and `--name` requires a single
+target.
+
+`spm schedule` takes one script or command per task and uses the same
+argument separator, for example `spm schedule --interval 1h cleanup.sh -- --dry-run`.
 
 ### Python, Ruby, shell, and custom interpreters
 
@@ -271,16 +287,16 @@ macOS. Use `--interpreter` to override the default or handle another type.
 
 ### Native commands and application arguments
 
-Put a complete command after `--`:
+Put the executable before `--` and its arguments after it:
 
 ```bash
-spm start --name proxy -- /opt/proxy/bin/proxy --port 8080 --verbose
+spm start --name proxy /opt/proxy/bin/proxy -- --port 8080 --verbose
 ```
 
 Everything after `--` belongs to the application, even when an argument has the same name as an spm option:
 
 ```bash
-spm start --name public-api -- ./server --name internal-api --port 3000
+spm start --name public-api ./server -- --name internal-api --port 3000
 ```
 
 ### Working directory and environment
@@ -425,7 +441,7 @@ Create a oneshot job that runs every 30 minutes:
 spm schedule --name checker \
   --cron "*/30 * * * *" \
   --persistent \
-  -- node ./scripts/check.js
+  node -- ./scripts/check.js
 ```
 
 Run it once immediately without waiting for the timer:
@@ -438,7 +454,7 @@ Or run immediately while creating the schedule:
 
 ```bash
 spm schedule --name checker --cron "*/30 * * * *" \
-  --run-now -- node ./scripts/check.js
+  --run-now node -- ./scripts/check.js
 ```
 
 Interval timers are also supported:
@@ -448,7 +464,7 @@ spm schedule --name cache-sync \
   --on-boot 5min \
   --interval 30min \
   --randomized-delay 2min \
-  -- ./sync-cache
+  ./sync-cache
 ```
 
 `--persistent` catches up a missed calendar run after downtime. `--randomized-delay` helps avoid many hosts starting the same job together. Use `--timezone Asia/Singapore` with `--cron` when the server's local timezone is not appropriate.
@@ -464,7 +480,7 @@ timers. Five-field expressions remain compatible and run at second zero.
 For example, this six-field expression runs every day at `04:00:30`:
 
 ```bash
-spm schedule --name precise --cron "30 0 4 * * *" -- ./job
+spm schedule --name precise --cron "30 0 4 * * *" ./job
 ```
 
 ### Periodically restart a long-running service
@@ -649,7 +665,7 @@ Wait for an application to become ready during `spm start`:
 spm start --name api \
   --wait-http http://127.0.0.1:3000/health \
   --wait-timeout 30s \
-  -- node server.js
+  node -- server.js
 ```
 
 HTTP, TCP, and command readiness probes are available through `--wait-http`, `--wait-tcp`, and `--wait-command`. They run in the invoking spm process and do not create background services.
@@ -663,7 +679,7 @@ spm start --name api \
   --health-timeout 5s \
   --health-retries 3 \
   --health-action restart \
-  -- node server.js
+  node -- server.js
 ```
 
 Inspect health state and logs:
@@ -685,7 +701,7 @@ spm start --name api \
   --max-cpu 200% \
   --max-tasks 100 \
   --open-files 65535 \
-  -- node server.js
+  node -- server.js
 ```
 
 For services, `--max-memory` and `max_memory` use the same size syntax.
@@ -700,7 +716,7 @@ policy for ordinary process exits.
 Apply a security preset:
 
 ```bash
-spm start --name api --sandbox basic -- node server.js
+spm start --name api --sandbox basic node -- server.js
 spm security api
 ```
 
@@ -715,7 +731,7 @@ spm start --name api \
   --exec-start-pre '/usr/bin/test -f /opt/api/config.json' \
   --exec-reload '/bin/kill -HUP $MAINPID' \
   --property Nice=5 \
-  -- node server.js
+  node -- server.js
 
 spm reload api
 ```
@@ -746,7 +762,7 @@ If a project uses mise, add `--mise` to run the application through `mise exec -
 ```bash
 cd /opt/my-app
 mise install
-spm start --name api --mise -- node app.js --port 3000
+spm start --name api --mise node -- app.js --port 3000
 ```
 
 The shorter script form works too:
@@ -800,6 +816,7 @@ Saved normalized configurations use mode `0600` and live in:
 | PM2 | spm |
 | --- | --- |
 | `pm2 start index.js --name api` | `spm start index.js --name api` |
+| `pm2 start api worker` | `spm start api worker` |
 | `pm2 ls` | `spm list` |
 | `pm2 show api` | `spm show api` |
 | `pm2 logs api` | `spm logs api -f` |
@@ -926,6 +943,11 @@ because an MCP tool call must finish. The general CLI tool and service deletion
 are marked destructive so MCP hosts can request approval. Machine-wide calls
 use the tool's `system` option and remain subject to normal platform privilege
 checks.
+
+With `spm_run_cli`, use the same argument order as the CLI, for example
+`["schedule", "--interval", "1h", "./cleanup.sh", "--", "--dry-run"]`.
+With `spm_create_service`, use a command array such as
+`["./server", "--port", "3000"]`.
 
 ### Claude Code without the plugin
 

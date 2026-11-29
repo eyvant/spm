@@ -162,7 +162,7 @@ func TestWindowsSupervisorUpgradeHandsServiceOver(t *testing.T) {
 	}
 	var output bytes.Buffer
 	b := &windowsBackend{root: root, stdout: &output, stderr: io.Discard}
-	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", "--", executable, "--spm-test-handoff-child"}); err != nil {
+	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", executable, "--", "--spm-test-handoff-child"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.stop("probe") })
@@ -226,7 +226,7 @@ func TestWindowsSupervisorHandoffRollsBackWhenNewSupervisorFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := &windowsBackend{root: root, stdout: io.Discard, stderr: io.Discard}
-	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", "--", executable, "--spm-test-handoff-child"}); err != nil {
+	if err := b.start([]string{"--name", "probe", "--no-enable", "--restart", "no", executable, "--", "--spm-test-handoff-child"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.stop("probe") })

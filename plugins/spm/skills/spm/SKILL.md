@@ -40,12 +40,12 @@ structured results. The CLI below is equivalent.
 ## Start a service
 
 Run from the project directory; spm uses the current directory as the working
-directory. Always give a clear `--name`, and put the full command after `--`:
+directory. Always give a clear `--name`, put the executable first, and put its arguments after `--`:
 
 ```bash
-spm start --name web -- npm run dev
-spm start --name api -- uvicorn app:app --port 8000
-spm start --name worker -- python worker.py
+spm start --name web npm -- run dev
+spm start --name api uvicorn -- app:app --port 8000
+spm start --name worker python -- worker.py
 ```
 
 Script files can be started directly: `spm start app.js --name api`.
@@ -83,7 +83,7 @@ Read a bounded number of lines instead.
 For a command that should run periodically and exit:
 
 ```bash
-spm schedule --name backup --cron "0 3 * * *" -- ./backup.sh
+spm schedule --name backup --cron "0 3 * * *" ./backup.sh
 spm run backup   # run once now
 ```
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,17 +135,67 @@ func isNumericIdentity(value string) bool {
 }
 
 func (a *application) start(args []string) error {
-	return a.startWithActivation(args, true)
+	return startTargets(args, a.managedNames, a.exists, func(name string) error {
+		return a.control("start", name)
+	}, func(options startOptions) error {
+		return a.startWithOptions(options, true)
+	})
 }
 
-func (a *application) startWithActivation(args []string, activate bool) error {
-	options, err := parseStart(args)
+func startTargets(args []string, listNames func() ([]string, error), exists func(string) bool, startManaged func(string) error, install func(startOptions) error) error {
+	var applicationArgs []string
+	options, err := parseStartOptions(args, &applicationArgs, nil)
 	if err != nil {
 		return err
 	}
-	if len(options.command) == 1 && options.name == "" && !options.explicitCmd && a.exists(options.command[0]) {
-		return a.control("start", options.command[0])
+	targets := options.command
+	named := options.set["--name"] || options.set["-n"]
+	if len(targets) == 0 {
+		return errors.New("start requires a service name, script, or executable")
 	}
+	if slices.Contains(targets, "all") {
+		if len(targets) != 1 {
+			return errors.New(`"all" cannot be combined with other start targets`)
+		}
+		if named || len(applicationArgs) != 0 {
+			return errors.New("start all uses saved service names and commands")
+		}
+		return forEachService(targets, listNames, startManaged)
+	}
+	if len(targets) > 1 && named {
+		return errors.New("--name requires a single start target")
+	}
+	var errs []error
+	seen := make(map[string]bool, len(targets))
+	for _, target := range targets {
+		if seen[target] {
+			continue
+		}
+		seen[target] = true
+		if options.name == "" && validateName(target) == nil && exists(target) {
+			if len(applicationArgs) != 0 {
+				err = errors.New("arguments after -- require a script or command")
+			} else {
+				err = startManaged(target)
+			}
+		} else {
+			targetOptions := options
+			targetOptions.command = append([]string{target}, applicationArgs...)
+			targetOptions.detectCommand()
+			targetOptions.properties = append([]string(nil), options.properties...)
+			err = install(targetOptions)
+		}
+		if err != nil {
+			if len(targets) == 1 {
+				return err
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", target, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (a *application) startWithOptions(options startOptions, activate bool) error {
 	if options.name == "" {
 		options.name = inferName(options.command, options.explicitCmd)
 	}
@@ -583,26 +635,61 @@ func (a *application) installPrepared(options startOptions, savedConfig persiste
 	return nil
 }
 
-func parseStart(args []string) (startOptions, error) {
-	options := defaultStartOptions()
-	if len(args) == 0 {
-		return options, errors.New("start requires a script or a command after --")
+func appendCommandArgs(args []string, target string, applicationArgs []string) []string {
+	args = append(args, target)
+	if len(applicationArgs) == 0 {
+		return args
 	}
+	return append(append(args, "--"), applicationArgs...)
+}
+
+func parseStart(args []string) (startOptions, error) {
+	var applicationArgs []string
+	options, err := parseStartOptions(args, &applicationArgs, nil)
+	if err == nil {
+		err = options.setSingleCommand(applicationArgs)
+	}
+	return options, err
+}
+
+func (o *startOptions) setSingleCommand(args []string) error {
+	if len(o.command) != 1 {
+		return errors.New("expected a single script or executable; put application arguments after --")
+	}
+	o.command = append(o.command, args...)
+	o.detectCommand()
+	return nil
+}
+
+func (o *startOptions) detectCommand() {
+	base := executableBase(o.command[0])
+	_, scriptErr := scriptRuntime(o.command[0])
+	o.explicitCmd = o.interpreter == "" && scriptErr != nil && (isInterpreter(base) || base == "mise")
+}
+
+func parseStartOptions(args []string, applicationArgs *[]string, schedule *scheduleOptions) (startOptions, error) {
+	options := defaultStartOptions()
 	var positionals []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			if len(positionals) != 0 {
-				return options, errors.New("do not put a script before --")
+			if len(positionals) == 0 {
+				return options, errors.New("put the script or executable before -- and its arguments after --")
 			}
-			options.command = append([]string(nil), args[i+1:]...)
-			options.explicitCmd = true
-			if len(options.command) == 0 {
-				return options, errors.New("-- must be followed by a command")
-			}
+			*applicationArgs = args[i+1:]
 			break
 		}
 		key, inlineValue, hasInlineValue := strings.Cut(arg, "=")
+		if schedule != nil {
+			consumed, err := schedule.parseOption(key, inlineValue, hasInlineValue, args[i+1:])
+			if err != nil {
+				return options, err
+			}
+			if consumed > 0 {
+				i += consumed - 1
+				continue
+			}
+		}
 		switch key {
 		case "-n", "--name", "--cwd", "--interpreter", "-e", "--env", "--env-file", "--restart", "--restart-sec", "--start-limit-interval", "--start-limit-burst", "--cron-restart", "--description", "--max-memory", "--user", "--group", "--property", "--exec-start-pre", "--exec-start-post", "--exec-stop", "--exec-reload", "--max-cpu", "--max-tasks", "--nice", "--open-files", "--stop-signal", "--stop-timeout", "--kill-mode", "--sandbox", "--after", "--wants", "--requires", "--on-failure", "--wait-http", "--wait-tcp", "--wait-command", "--health-http", "--health-tcp", "--health-command", "--health-interval", "--health-timeout", "--health-retries", "--health-retry-delay", "--health-start-period", "--health-action", "--type", "--pid-file", "--timezone", "-i", "--instances", "--restart-max-delay", "--restart-steps":
 			value := inlineValue
@@ -853,15 +940,13 @@ func parseStart(args []string) (startOptions, error) {
 			options.onFailure = nil
 			options.set["--on-failure"] = true
 		default:
-			if strings.HasPrefix(arg, "-") && len(positionals) == 0 {
+			if strings.HasPrefix(arg, "-") {
 				return options, fmt.Errorf("unknown start option %q", arg)
 			}
 			positionals = append(positionals, arg)
 		}
 	}
-	if !options.explicitCmd {
-		options.command = positionals
-	}
+	options.command = positionals
 	// RestartSteps=0 disables the backoff, so a lone maximum delay gets a
 	// default number of steps.
 	if hasProperty(options.properties, "RestartMaxDelaySec") && !hasProperty(options.properties, "RestartSteps") {
@@ -1331,44 +1416,12 @@ func (o *startOptions) prepare() error {
 	if o.name == "" {
 		o.name = inferName(o.command, o.explicitCmd)
 	}
+	prepareCommand := o.prepareScriptCommand
 	if o.explicitCmd {
-		if o.interpreter != "" {
-			return errors.New("--interpreter cannot be used with an explicit command after --")
-		}
-		if err := resolveExplicitScript(o.command, o.cwd); err != nil {
-			return err
-		}
-		if o.mise {
-			mise, resolveErr := o.resolveMise()
-			if resolveErr != nil {
-				return resolveErr
-			}
-			o.command = append([]string{mise, "exec", "--"}, o.command...)
-		} else {
-			executable, resolveErr := resolveExecutableFromPath(o.command[0], o.cwd, o.executablePath)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			if o.executablePath != "" {
-				if shebang, ok := readShebang(executable); ok {
-					interpreter, interpreterErr := resolveExecutableFromPath(shebang[0], "", o.executablePath)
-					if interpreterErr != nil {
-						return fmt.Errorf("resolve shebang interpreter %s: %w", shebang[0], interpreterErr)
-					}
-					command := append([]string{interpreter}, shebang[1:]...)
-					command = append(command, executable)
-					o.command = append(command, o.command[1:]...)
-				} else {
-					o.command[0] = executable
-				}
-			} else {
-				o.command[0] = executable
-			}
-		}
-	} else {
-		if err := o.prepareScriptCommand(); err != nil {
-			return err
-		}
+		prepareCommand = o.prepareExecutableCommand
+	}
+	if err := prepareCommand(); err != nil {
+		return err
 	}
 	if err := validateName(o.name); err != nil {
 		return err
@@ -1399,6 +1452,43 @@ func systemdPathList(path string) string {
 		return quoteSystemd(path)
 	}
 	return escapeSystemdSpecifiers(path)
+}
+
+func (o *startOptions) prepareExecutableCommand() error {
+	if o.interpreter != "" {
+		return errors.New("--interpreter cannot be used with a declared command")
+	}
+	if err := resolveExplicitScript(o.command, o.cwd); err != nil {
+		return err
+	}
+	if o.mise {
+		mise, resolveErr := o.resolveMise()
+		if resolveErr != nil {
+			return resolveErr
+		}
+		o.command = append([]string{mise, "exec", "--"}, o.command...)
+	} else {
+		executable, resolveErr := resolveExecutableFromPath(o.command[0], o.cwd, o.executablePath)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if o.executablePath != "" {
+			if shebang, ok := readShebang(executable); ok {
+				interpreter, interpreterErr := resolveExecutableFromPath(shebang[0], "", o.executablePath)
+				if interpreterErr != nil {
+					return fmt.Errorf("resolve shebang interpreter %s: %w", shebang[0], interpreterErr)
+				}
+				command := append([]string{interpreter}, shebang[1:]...)
+				command = append(command, executable)
+				o.command = append(command, o.command[1:]...)
+			} else {
+				o.command[0] = executable
+			}
+		} else {
+			o.command[0] = executable
+		}
+	}
+	return nil
 }
 
 func resolveExplicitScript(command []string, cwd string) error {
@@ -1450,10 +1540,20 @@ func (o *startOptions) prepareScriptCommand() error {
 		return fmt.Errorf("resolve script path: %w", err)
 	}
 	info, statErr := os.Stat(resolvedTarget)
-	if statErr == nil && info.Mode().IsRegular() {
+	regular := statErr == nil && info.Mode().IsRegular()
+	runtimeName, runtimeErr := scriptRuntime(target)
+	if regular {
 		target = resolvedTarget
-	} else if o.mise || o.interpreter != "" || filepath.Ext(target) != "" || strings.ContainsRune(target, filepath.Separator) {
+	} else if o.interpreter != "" || runtimeErr == nil {
 		return fmt.Errorf("script %q does not exist or is not a regular file", resolvedTarget)
+	}
+	var shebang []string
+	if regular {
+		shebang, _ = readShebang(target)
+	}
+	if o.interpreter == "" && runtimeErr != nil && len(shebang) == 0 {
+		o.command[0] = target
+		return o.prepareExecutableCommand()
 	}
 	if o.mise {
 		mise, err := o.resolveMise()
@@ -1463,7 +1563,7 @@ func (o *startOptions) prepareScriptCommand() error {
 		tool := o.interpreter
 		var toolArgs []string
 		if tool == "" {
-			if shebang, ok := readShebang(target); ok {
+			if len(shebang) != 0 {
 				tool = shebang[0]
 				toolArgs = shebang[1:]
 			} else {
@@ -1487,35 +1587,27 @@ func (o *startOptions) prepareScriptCommand() error {
 		o.command = append([]string{interpreter, target}, arguments...)
 		return nil
 	}
-	if statErr == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 && hasShebang(target) && o.executablePath == "" {
-		o.command = append([]string{target}, arguments...)
-		return nil
-	}
-	if statErr == nil && info.Mode().IsRegular() {
-		if shebang, ok := readShebang(target); ok {
-			interpreter, resolveErr := resolveExecutableFromPath(shebang[0], "", o.executablePath)
-			if resolveErr != nil {
-				return fmt.Errorf("resolve shebang interpreter %s: %w", shebang[0], resolveErr)
-			}
-			o.command = append([]string{interpreter}, append(shebang[1:], append([]string{target}, arguments...)...)...)
+	if len(shebang) != 0 {
+		if info.Mode()&0o111 != 0 && o.executablePath == "" {
+			o.command = append([]string{target}, arguments...)
 			return nil
 		}
-	}
-	if runtimeName, err := scriptRuntime(target); err == nil {
-		interpreter, resolveErr := resolveExecutableFromPath(runtimeName, "", o.executablePath)
+		interpreter, resolveErr := resolveExecutableFromPath(shebang[0], "", o.executablePath)
 		if resolveErr != nil {
-			return fmt.Errorf("resolve %s for %s: %w", runtimeName, target, resolveErr)
+			return fmt.Errorf("resolve shebang interpreter %s: %w", shebang[0], resolveErr)
 		}
-		command := append([]string{interpreter}, scriptRuntimeOptions(target)...)
+		command := append([]string{interpreter}, shebang[1:]...)
 		command = append(command, target)
 		o.command = append(command, arguments...)
 		return nil
 	}
-	executable, err := resolveExecutableFromPath(target, o.cwd, o.executablePath)
-	if err != nil {
-		return err
+	interpreter, resolveErr := resolveExecutableFromPath(runtimeName, "", o.executablePath)
+	if resolveErr != nil {
+		return fmt.Errorf("resolve %s for %s: %w", runtimeName, target, resolveErr)
 	}
-	o.command = append([]string{executable}, arguments...)
+	command := append([]string{interpreter}, scriptRuntimeOptions(target)...)
+	command = append(command, target)
+	o.command = append(command, arguments...)
 	return nil
 }
 
@@ -1641,7 +1733,7 @@ func scriptRuntime(path string) (string, error) {
 		}
 		return "pwsh", nil
 	default:
-		return "", fmt.Errorf("cannot infer runtime for %q; use --interpreter or an explicit command after --", path)
+		return "", fmt.Errorf("cannot infer runtime for %q; use --interpreter or specify an interpreter as the executable", path)
 	}
 }
 
@@ -1994,18 +2086,20 @@ func (o startOptions) validateExecHooks() error {
 	return nil
 }
 
-func hasShebang(path string) bool {
-	_, ok := readShebang(path)
-	return ok
-}
-
 func readShebang(path string) ([]string, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil || !strings.HasPrefix(string(data), "#!") {
+	file, err := os.Open(path)
+	if err != nil {
 		return nil, false
 	}
-	line := strings.SplitN(string(data[2:]), "\n", 2)[0]
-	fields := strings.Fields(strings.TrimSuffix(line, "\r"))
+	defer file.Close()
+	reader := bufio.NewReader(file)
+	prefix, err := reader.Peek(2)
+	if err != nil || string(prefix) != "#!" {
+		return nil, false
+	}
+	_, _ = reader.Discard(2)
+	line, _ := reader.ReadString('\n')
+	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return nil, false
 	}

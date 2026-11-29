@@ -20,6 +20,79 @@ type recordedCall struct {
 	args []string
 }
 
+func TestStartUsesEachManagedName(t *testing.T) {
+	directory := localTempDir(t)
+	for _, name := range []string{"http_proxy", "liushui_web", "liushui_bot", "tproxy"} {
+		if err := os.WriteFile(filepath.Join(directory, unitName(name)), []byte("unit"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := &fakeRunner{}
+	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
+	if err := a.run([]string{"start", "http_proxy", "liushui_web", "liushui_bot", "tproxy"}); err != nil {
+		t.Fatal(err)
+	}
+	var started []string
+	for _, call := range runner.calls {
+		if len(call.args) == 3 && call.name == "systemctl" && call.args[1] == "start" {
+			started = append(started, call.args[2])
+		}
+	}
+	want := []string{"spm-http_proxy.service", "spm-liushui_web.service", "spm-liushui_bot.service", "spm-tproxy.service"}
+	if !reflect.DeepEqual(started, want) {
+		t.Fatalf("started %v, want %v", started, want)
+	}
+}
+
+func TestStartSeparatesTargetsAndArguments(t *testing.T) {
+	for _, tt := range []struct {
+		args     []string
+		commands [][]string
+		explicit bool
+	}{
+		{[]string{"app.js", "worker.js", "--", "--name", "application", "--"}, [][]string{
+			{"app.js", "--name", "application", "--"}, {"worker.js", "--name", "application", "--"},
+		}, false},
+		{[]string{"app.js", "--name", "api", "--", "--port", "3000"}, [][]string{{"app.js", "--port", "3000"}}, false},
+		{[]string{"--name", "api", "node", "--", "app.js", "--port", "3000"}, [][]string{{"node", "app.js", "--port", "3000"}}, true},
+	} {
+		var commands [][]string
+		err := startTargets(tt.args, nil, func(string) bool { return false }, nil, func(options startOptions) error {
+			commands = append(commands, options.command)
+			if options.explicitCmd != tt.explicit {
+				t.Errorf("start %q explicit = %t, want %t", tt.args, options.explicitCmd, tt.explicit)
+			}
+			return nil
+		})
+		if err != nil || !reflect.DeepEqual(commands, tt.commands) {
+			t.Errorf("start %q got commands %q, err %v, want %q", tt.args, commands, err, tt.commands)
+		}
+	}
+	if err := startTargets([]string{"--name", "api", "--", "node", "app.js"}, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "before --") {
+		t.Fatalf("start accepted the executable after --: %v", err)
+	}
+}
+
+func TestStartBatchContinuesAfterFailureAndAcceptsAll(t *testing.T) {
+	for _, selectors := range [][]string{{"api", "api", "worker"}, {"all"}} {
+		var tried []string
+		list := func() ([]string, error) { return []string{"api", "worker"}, nil }
+		err := startTargets(selectors, list, func(string) bool { return true }, func(name string) error {
+			tried = append(tried, name)
+			if name == "api" {
+				return errors.New("failed to start")
+			}
+			return nil
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "api: failed to start") || !reflect.DeepEqual(tried, []string{"api", "worker"}) {
+			t.Errorf("start %v tried %v, error %v", selectors, tried, err)
+		}
+	}
+	if err := startTargets([]string{"api", "all"}, nil, nil, nil, nil); err == nil {
+		t.Fatal("start accepted all alongside a named target")
+	}
+}
+
 type fakeRunner struct {
 	calls           []recordedCall
 	lingerOutput    []byte
@@ -109,7 +182,7 @@ func TestPrepareResolvesScriptRelativeToCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 	addFakeExecutableToPath(t, "node")
-	options, err := parseStart([]string{"index.js", "8080", "--cwd", directory})
+	options, err := parseStart([]string{"index.js", "--cwd", directory, "--", "8080"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +287,7 @@ func TestParseStartSupportsPM2StyleFlagsAfterScript(t *testing.T) {
 }
 
 func TestParseStartPreservesExplicitCommandArguments(t *testing.T) {
-	options, err := parseStart([]string{"--name", "api", "--", "mise", "exec", "--", "node", "index.js", "--port", "3000"})
+	options, err := parseStart([]string{"--name", "api", "mise", "--", "exec", "--", "node", "index.js", "--port", "3000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,8 +317,8 @@ func TestPrepareWrapsExplicitCommandWithMise(t *testing.T) {
 	t.Setenv("PATH", directory)
 
 	options, err := parseStart([]string{
-		"--name", "mon_aethir_update", "--cwd", directory, "--mise", "--",
-		"node", "./apps/aethir/mon_aethir_update.js", "--interval", "60",
+		"--name", "mon_aethir_update", "--cwd", directory, "--mise", "node", "--",
+		"./apps/aethir/mon_aethir_update.js", "--interval", "60",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -311,8 +384,8 @@ func TestPrepareRunsSnapMiseBinaryDirectly(t *testing.T) {
 	}
 
 	options, err := parseStart([]string{
-		"--name", "api", "--cwd", root, "--mise", "--",
-		"node", "./apps/api.js", "--port", "3000",
+		"--name", "api", "--cwd", root, "--mise", "node", "--",
+		"./apps/api.js", "--port", "3000",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +426,7 @@ func TestPrepareRejectsStrictSnapMise(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "index.js"), []byte("console.log('ok')\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	options, err := parseStart([]string{"--name", "api", "--cwd", root, "--mise", "--", "node", "index.js"})
+	options, err := parseStart([]string{"--name", "api", "--cwd", root, "--mise", "node", "--", "index.js"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +479,7 @@ func TestParseStartCoversAllOptionFamilies(t *testing.T) {
 		"--health-timeout=3s", "--health-retries=2", "--health-retry-delay=500ms", "--health-start-period=1s",
 		"--health-action=restart", "--type=forking", "--pid-file=/tmp/api.pid", "--timezone=UTC", "--instances=2",
 		"--restart-max-delay=1min", "--restart-steps=8", "--mise", "--wait-timeout=12s", "--force", "--no-enable",
-		"--", "go", "version",
+		"go", "--", "version",
 	}
 	options, err := parseStart(args)
 	if err != nil {
@@ -421,7 +494,7 @@ func TestParseStartCoversAllOptionFamilies(t *testing.T) {
 
 	cleared, err := parseStart([]string{
 		"--no-mise", "--no-health", "--enable", "--no-cron-restart", "--clear-env", "--no-start-limit",
-		"--no-max-memory", "--clear-properties", "--clear-exec-hooks", "--clear-on-failure", "--", "go", "version",
+		"--no-max-memory", "--clear-properties", "--clear-exec-hooks", "--clear-on-failure", "go", "--", "version",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -436,7 +509,6 @@ func TestParseStartCoversAllOptionFamilies(t *testing.T) {
 func TestParseStartOptionErrors(t *testing.T) {
 	tests := [][]string{
 		nil,
-		{"script", "--", "go"},
 		{"--"},
 		{"--name"},
 		{"--sandbox=unknown", "go"},
@@ -585,7 +657,7 @@ func TestStartCreatesAndEnablesUnit(t *testing.T) {
 	runner := &fakeRunner{}
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
 
-	if err := a.start([]string{"--name", "api", "--cwd", directory, "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--name", "api", "--cwd", directory, "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	unit, err := os.ReadFile(filepath.Join(directory, "spm-api.service"))
@@ -615,7 +687,7 @@ func TestSystemStartCreatesAndEnablesSystemUnit(t *testing.T) {
 		userHome: func(string) (string, error) { return home, nil },
 	}
 
-	if err := a.start([]string{"--name", "api", "--cwd", directory, "--user", "www-data", "--mise", "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--name", "api", "--cwd", directory, "--user", "www-data", "--mise", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	unit, err := os.ReadFile(filepath.Join(directory, "spm-api.service"))
@@ -625,7 +697,7 @@ func TestSystemStartCreatesAndEnablesSystemUnit(t *testing.T) {
 	if !strings.Contains(string(unit), "WantedBy=multi-user.target") || !strings.Contains(string(unit), "User=www-data") || !strings.Contains(string(unit), quoteSystemdExec(targetMise)) {
 		t.Fatalf("unexpected system unit:\n%s", unit)
 	}
-	if err := a.start([]string{"--force", "--name", "api", "--cwd", directory, "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--force", "--name", "api", "--cwd", directory, "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	unit, err = os.ReadFile(filepath.Join(directory, "spm-api.service"))
@@ -635,7 +707,7 @@ func TestSystemStartCreatesAndEnablesSystemUnit(t *testing.T) {
 	if !strings.Contains(string(unit), "User=www-data") {
 		t.Fatalf("system user was not inherited:\n%s", unit)
 	}
-	if err := a.start([]string{"--force", "--name", "api", "--cwd", directory, "--user", "", "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--force", "--name", "api", "--cwd", directory, "--user", "", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	unit, err = os.ReadFile(filepath.Join(directory, "spm-api.service"))
@@ -659,7 +731,7 @@ func TestSystemStartCreatesAndEnablesSystemUnit(t *testing.T) {
 func TestUserModeRejectsRunAsUser(t *testing.T) {
 	directory := localTempDir(t)
 	a := &application{runner: &fakeRunner{}, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
-	err := a.start([]string{"--name", "api", "--cwd", directory, "--user", "www-data", "--", "go", "version"})
+	err := a.start([]string{"--name", "api", "--cwd", directory, "--user", "www-data", "go", "--", "version"})
 	if err == nil || !strings.Contains(err.Error(), "only supported with global --system") {
 		t.Fatalf("start error = %v", err)
 	}
@@ -672,7 +744,7 @@ func TestSystemStartRejectsUnknownRunAsUser(t *testing.T) {
 		unitDir: directory, system: true,
 		userHome: func(string) (string, error) { return "", errors.New("user not found") },
 	}
-	err := a.start([]string{"--name", "api", "--cwd", directory, "--user", "missing", "--", "go", "version"})
+	err := a.start([]string{"--name", "api", "--cwd", directory, "--user", "missing", "go", "--", "version"})
 	if err == nil || !strings.Contains(err.Error(), `resolve system user "missing"`) {
 		t.Fatalf("start error = %v", err)
 	}
@@ -693,7 +765,7 @@ func TestStartOnlyPrintsStartupHintWhenLingerIsDisabled(t *testing.T) {
 			runner := &fakeRunner{lingerOutput: []byte(test.state)}
 			a := &application{runner: runner, stdout: io.Discard, stderr: &output, unitDir: directory}
 
-			if err := a.start([]string{"--name", "api", "--cwd", directory, "--", "go", "version"}); err != nil {
+			if err := a.start([]string{"--name", "api", "--cwd", directory, "go", "--", "version"}); err != nil {
 				t.Fatal(err)
 			}
 			prompted := strings.Contains(output.String(), "Hint: Run `spm startup`")
@@ -711,8 +783,8 @@ func TestStartCreatesCronRestartTimer(t *testing.T) {
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
 
 	if err := a.start([]string{
-		"--name", "api", "--cwd", directory, "--cron-restart", "*/30 * * * *", "--",
-		"go", "version",
+		"--name", "api", "--cwd", directory, "--cron-restart", "*/30 * * * *", "go", "--",
+		"version",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -731,8 +803,8 @@ func TestForceUpdateRemovesCronRestartTimer(t *testing.T) {
 	directory := localTempDir(t)
 	runner := &fakeRunner{}
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
-	baseArgs := []string{"--name", "api", "--cwd", directory, "--", "go", "version"}
-	cronArgs := []string{"--name", "api", "--cwd", directory, "--cron-restart", "*/30 * * * *", "--", "go", "version"}
+	baseArgs := []string{"--name", "api", "--cwd", directory, "go", "--", "version"}
+	cronArgs := []string{"--name", "api", "--cwd", directory, "--cron-restart", "*/30 * * * *", "go", "--", "version"}
 	if err := a.start(cronArgs); err != nil {
 		t.Fatal(err)
 	}
@@ -751,7 +823,7 @@ func TestForceUpdateRestartsExistingUnit(t *testing.T) {
 	directory := localTempDir(t)
 	runner := &fakeRunner{}
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
-	args := []string{"--name", "api", "--cwd", directory, "--", "go", "version"}
+	args := []string{"--name", "api", "--cwd", directory, "go", "--", "version"}
 	if err := a.start(args); err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +831,7 @@ func TestForceUpdateRestartsExistingUnit(t *testing.T) {
 	if err := a.start(append(args, "--force")); err == nil {
 		t.Fatal("explicit command arguments after -- must not be interpreted as spm options")
 	}
-	forceArgs := []string{"--force", "--name", "api", "--cwd", directory, "--", "go", "version"}
+	forceArgs := []string{"--force", "--name", "api", "--cwd", directory, "go", "--", "version"}
 	if err := a.start(forceArgs); err != nil {
 		t.Fatal(err)
 	}
@@ -774,7 +846,7 @@ func TestForceNoEnableDisablesExistingServiceAndTimer(t *testing.T) {
 	directory := localTempDir(t)
 	runner := &fakeRunner{}
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
-	args := []string{"--name", "api", "--cwd", directory, "--cron-restart", "*/30 * * * *", "--", "go", "version"}
+	args := []string{"--name", "api", "--cwd", directory, "--cron-restart", "*/30 * * * *", "go", "--", "version"}
 	if err := a.start(args); err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +876,7 @@ func TestForceFailureRestoresPreviousUnit(t *testing.T) {
 		return nil, nil
 	}}
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory}
-	err := a.start([]string{"--force", "--name", "api", "--cwd", directory, "--", "go", "version"})
+	err := a.start([]string{"--force", "--name", "api", "--cwd", directory, "go", "--", "version"})
 	if err == nil {
 		t.Fatal("start unexpectedly succeeded")
 	}
@@ -826,7 +898,7 @@ func TestForceInheritsSavedOptions(t *testing.T) {
 		"--name", "api", "--cwd", directory,
 		"--restart-sec", "9s", "--cron-restart", "*/30 * * * *",
 		"--env", "PORT=3000", "--max-memory", "512M",
-		"--property", "Nice=5", "--", "go", "version",
+		"--property", "Nice=5", "go", "--", "version",
 	}
 	if err := a.start(initial); err != nil {
 		t.Fatal(err)
@@ -838,7 +910,7 @@ func TestForceInheritsSavedOptions(t *testing.T) {
 	if runtime.GOOS != "windows" && configInfo.Mode().Perm() != 0o600 && configInfo.Mode().Perm() != 0o777 {
 		t.Fatalf("config mode = %o, want 600", configInfo.Mode().Perm())
 	}
-	if err := a.start([]string{"--force", "--name", "api", "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--force", "--name", "api", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	unit, err := os.ReadFile(a.unitPath("api"))
@@ -914,7 +986,7 @@ func TestRestartUpdateRegeneratesUnitFromSavedConfig(t *testing.T) {
 	directory := localTempDir(t)
 	runner := &fakeRunner{}
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory, configDir: filepath.Join(directory, "config")}
-	args := []string{"--name", "api", "--cwd", directory, "--restart-sec", "7s", "--", "go", "version"}
+	args := []string{"--name", "api", "--cwd", directory, "--restart-sec", "7s", "go", "--", "version"}
 	if err := a.start(args); err != nil {
 		t.Fatal(err)
 	}
@@ -1087,7 +1159,9 @@ func TestIdentityHomeShebangAndUnitDirectoryHelpers(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ok\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if !hasShebang(script) || hasShebang(filepath.Join(directory, "missing")) {
+	_, hasScriptShebang := readShebang(script)
+	_, hasMissingShebang := readShebang(filepath.Join(directory, "missing"))
+	if !hasScriptShebang || hasMissingShebang {
 		t.Fatal("shebang detection is incorrect")
 	}
 	t.Setenv("XDG_CONFIG_HOME", "relative")
@@ -1108,7 +1182,7 @@ func TestIdentityHomeShebangAndUnitDirectoryHelpers(t *testing.T) {
 func TestStartConveniencePropertiesAndDependencies(t *testing.T) {
 	options, err := parseStart([]string{
 		"--max-cpu", "200%", "--max-tasks", "50", "--stop-timeout", "45s", "--sandbox", "basic",
-		"--after", "network.target", "--requires", "redis.service", "--", "go", "version",
+		"--after", "network.target", "--requires", "redis.service", "go", "--", "version",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1137,7 +1211,7 @@ func TestStartStructuredLifecycleOptions(t *testing.T) {
 		"--group", "www-data", "--exec-start-pre", "/usr/bin/test -f config.json",
 		"--exec-start-post", "/usr/bin/logger started", "--exec-stop", "/usr/bin/logger stopping",
 		"--exec-reload", "/bin/kill -HUP $MAINPID", "--on-failure", "notify.service",
-		"--", "/usr/bin/server",
+		"/usr/bin/server",
 	})
 	if err != nil {
 		t.Fatal(err)

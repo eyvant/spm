@@ -92,7 +92,7 @@ getent group nogroup >/dev/null
   --health-interval 1h \
   --health-timeout 2s \
   --health-retries 1 \
-  -- /bin/sh -c 'echo SPM_CI_READY; exec /bin/sleep 300'
+  /bin/sh -- -c 'echo SPM_CI_READY; exec /bin/sleep 300'
 
 test "$(systemctl is-active spm-$SERVICE.service)" = active
 test "$(systemctl is-enabled spm-$SERVICE.service)" = enabled
@@ -112,7 +112,7 @@ systemctl start spm-$SERVICE.health.service
 
 # Start a stable service before injecting failure, so spm's startup-settle
 # validation cannot roll back the unit under test.
-"$SPM" --system start --name "$CRASHING" --cwd /tmp --restart on-failure --restart-sec 200ms --no-enable -- /bin/sleep 300
+"$SPM" --system start --name "$CRASHING" --cwd /tmp --restart on-failure --restart-sec 200ms --no-enable /bin/sleep -- 300
 mkdir -p "/etc/systemd/system/spm-$CRASHING.service.d"
 printf '[Service]\nExecStart=\nExecStart=/bin/sh -c "sleep 0.2; exit 23"\n' >"/etc/systemd/system/spm-$CRASHING.service.d/crash.conf"
 systemctl daemon-reload
@@ -138,15 +138,15 @@ test "$PID_AFTER" != 0
   --cron "*/5 * * 1 * 1-5" \
   --persistent \
   --run-now \
-  -- /usr/bin/touch "$MARKER"
+  /usr/bin/touch -- "$MARKER"
 test -e "$MARKER"
 grep -c '^OnCalendar=' "/etc/systemd/system/spm-$SCHEDULE.timer" | grep -Fx 2
 grep -Fx 'AccuracySec=1s' "/etc/systemd/system/spm-$SCHEDULE.timer"
 
-"$SPM" --system start --name "$DEPENDENCY" --cwd /tmp --restart no --no-enable -- /bin/sleep 300
+"$SPM" --system start --name "$DEPENDENCY" --cwd /tmp --restart no --no-enable /bin/sleep -- 300
 "$SPM" --system stop "$DEPENDENCY"
 "$SPM" --system start --name "$DEPENDENT" --cwd /tmp --restart no --no-enable \
-  --requires "spm-$DEPENDENCY.service" --after "spm-$DEPENDENCY.service" -- /bin/sleep 300
+  --requires "spm-$DEPENDENCY.service" --after "spm-$DEPENDENCY.service" /bin/sleep -- 300
 systemctl is-active --quiet "spm-$DEPENDENCY.service"
 systemctl is-active --quiet "spm-$DEPENDENT.service"
 systemctl stop "spm-$DEPENDENT.service" "spm-$DEPENDENCY.service"

@@ -121,14 +121,16 @@ Usage:
   spm [--system] <command> [options]
 
 Core commands:
-  spm start [options] <script|-- command>
-  spm start <name>
-  spm schedule [options] <script|-- command>
+  spm start [options] <script|executable>... [-- arguments]
+  spm start <name...|all>
+  spm schedule [options] <script|executable> [-- arguments]
+  spm run <name...|all>
   spm list [--json] [--watch[=DURATION]]
-  spm status|show|describe <name>
+  spm status|show|describe <name...|all>
   spm logs [--lines N] [--follow] [--grep PATTERN] [--spm|--scheduler] [name...|all]
   spm restart|stop|enable|disable <name...|all>
   spm delete <name...|all> [--yes]
+  spm cat <name...|all>
   spm apply|validate|diff spm.toml
   spm native launchd print <name>
   spm doctor
@@ -145,15 +147,15 @@ LaunchDaemons in /Library/LaunchDaemons. Both use the same spm lifecycle UI.
 func printPlatformCommandHelp(w io.Writer, command string) bool {
 	switch command {
 	case "start":
-		fmt.Fprintln(w, "Usage:\n  spm start [options] <script> [arguments]\n  spm start [options] -- <command> [arguments]\n  spm start <name>")
+		fmt.Fprintln(w, "Usage:\n  spm start [options] <script|executable>... [-- arguments]\n  spm start <name...|all>")
 	case "schedule":
-		fmt.Fprintln(w, "Usage:\n  spm schedule [start options] [--cron EXPR|--interval DURATION|--on-boot DURATION] <script|-- command>")
+		fmt.Fprintln(w, "Usage:\n  spm schedule [options] <script|executable> [-- arguments]\n\nSpecify --cron EXPR, --interval DURATION, or --on-boot DURATION.")
 	case "list", "ls", "status-all":
 		fmt.Fprintln(w, "Usage:\n  spm list [--json] [--watch[=DURATION]]")
 	case "logs":
 		fmt.Fprintln(w, "Usage:\n  spm logs [--follow] [--lines N] [--grep PATTERN] [--spm|--scheduler] [name...|all]")
 	case "run", "status", "show", "describe", "cat":
-		fmt.Fprintf(w, "Usage:\n  spm %s <name>\n", command)
+		fmt.Fprintf(w, "Usage:\n  spm %s <name...|all>\n", command)
 	case "restart", "stop", "enable", "disable":
 		fmt.Fprintf(w, "Usage:\n  spm %s <name...|all>\n", command)
 	case "delete", "remove", "rm":
@@ -179,11 +181,7 @@ func (b *darwinBackend) run(args []string) error {
 	case "schedule":
 		return b.schedule(args[1:])
 	case "run":
-		name, err := oneName(args[1:])
-		if err != nil {
-			return err
-		}
-		return b.startManaged(name)
+		return forEachService(args[1:], b.names, b.startManaged)
 	case "list", "ls", "status-all":
 		options, err := parseList(args[1:])
 		if err != nil {
@@ -191,11 +189,7 @@ func (b *darwinBackend) run(args []string) error {
 		}
 		return b.list(options)
 	case "status", "show", "describe":
-		name, err := oneName(args[1:])
-		if err != nil {
-			return err
-		}
-		return b.status(name)
+		return forEachService(args[1:], b.names, b.status)
 	case "restart", "stop", "enable", "disable":
 		return b.controlMany(args[0], args[1:])
 	case "delete", "remove", "rm":
@@ -203,15 +197,14 @@ func (b *darwinBackend) run(args []string) error {
 	case "logs":
 		return b.logs(args[1:])
 	case "cat":
-		name, err := oneName(args[1:])
-		if err != nil {
-			return err
-		}
-		data, err := os.ReadFile(b.servicePlistPath(name))
-		if err == nil {
+		return forEachService(args[1:], b.names, func(name string) error {
+			data, err := os.ReadFile(b.servicePlistPath(name))
+			if err != nil {
+				return fmt.Errorf("read service %q: %w", name, err)
+			}
 			_, err = b.stdout.Write(data)
-		}
-		return err
+			return err
+		})
 	case "apply":
 		return b.apply(args[1:])
 	case "validate", "diff":
@@ -325,17 +318,12 @@ func (b *darwinBackend) writeConfig(config darwinServiceConfig) error {
 }
 
 func (b *darwinBackend) start(args []string) error {
-	return b.startWithActivation(args, true, launchdResourceLimits{})
+	return startTargets(args, b.names, b.exists, b.startManaged, func(options startOptions) error {
+		return b.startWithOptions(options, true, launchdResourceLimits{})
+	})
 }
 
-func (b *darwinBackend) startWithActivation(args []string, activate bool, limits launchdResourceLimits) error {
-	options, err := parseStart(args)
-	if err != nil {
-		return err
-	}
-	if len(options.command) == 1 && options.name == "" && !options.explicitCmd && b.exists(options.command[0]) {
-		return b.startManaged(options.command[0])
-	}
+func (b *darwinBackend) startWithOptions(options startOptions, activate bool, limits launchdResourceLimits) error {
 	if options.name == "" {
 		options.name = inferName(options.command, options.explicitCmd)
 	}
@@ -719,12 +707,16 @@ func (b *darwinBackend) readState(name string) serviceState {
 }
 
 func (b *darwinBackend) controlMany(action string, selectors []string) error {
-	names, err := b.selectNames(selectors)
+	names, err := resolveServiceNames(selectors, b.names)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, name := range names {
+		if !b.exists(name) {
+			errs = append(errs, fmt.Errorf("service %q is not managed by spm", name))
+			continue
+		}
 		config, _ := b.readConfig(name)
 		if config.Mode == "schedule" {
 			switch action {
@@ -882,29 +874,6 @@ func (b *darwinBackend) logs(args []string) error {
 	return printLogFiles(b.stdout, files, options)
 }
 
-func (b *darwinBackend) selectNames(selectors []string) ([]string, error) {
-	if len(selectors) == 0 {
-		return nil, errors.New("at least one service name or all is required")
-	}
-	if len(selectors) == 1 && selectors[0] == "all" {
-		return b.names()
-	}
-	var names []string
-	for _, name := range selectors {
-		if name == "all" {
-			return nil, errors.New(`"all" cannot be combined with service names`)
-		}
-		if err := validateName(name); err != nil {
-			return nil, err
-		}
-		if !b.exists(name) {
-			return nil, fmt.Errorf("service %q is not managed by spm", name)
-		}
-		names = append(names, name)
-	}
-	return names, nil
-}
-
 func (b *darwinBackend) removeMany(args []string) error {
 	yes := false
 	var selectors []string
@@ -918,13 +887,17 @@ func (b *darwinBackend) removeMany(args []string) error {
 	if len(selectors) == 1 && selectors[0] == "all" && !yes {
 		return errors.New("deleting all managed services requires --yes")
 	}
-	names, err := b.selectNames(selectors)
+	names, err := resolveServiceNames(selectors, b.names)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	scheduleChanged := false
 	for _, name := range names {
+		if !b.exists(name) {
+			errs = append(errs, fmt.Errorf("service %q is not managed by spm", name))
+			continue
+		}
 		if config, configErr := b.readConfig(name); configErr == nil && config.Mode == "schedule" {
 			scheduleChanged = true
 		}
@@ -992,18 +965,17 @@ func (b *darwinBackend) apply(args []string) error {
 	for _, service := range services {
 		var applyErr error
 		if service.hasSchedule() {
-			var scheduleArgs []string
-			for _, option := range [][2]string{{"--cron", service.Schedule}, {"--on-boot", service.TimerOnBoot}, {"--interval", service.TimerInterval}, {"--randomized-delay", service.TimerRandomDelay}} {
-				if option[1] != "" {
-					scheduleArgs = append(scheduleArgs, option[0], option[1])
-				}
+			options, err := service.scheduleOptions(b.exists(service.Name), b.system)
+			applyErr = err
+			if err == nil {
+				applyErr = b.scheduleWithOptions(options)
 			}
-			if service.Persistent {
-				scheduleArgs = append(scheduleArgs, "--persistent")
-			}
-			applyErr = b.schedule(append(scheduleArgs, service.startArgs(b.exists(service.Name), b.system)...))
 		} else {
-			applyErr = b.startWithActivation(service.startArgs(b.exists(service.Name), b.system), service.enabled(), service.MacOSResourceLimits)
+			options, err := service.startOptions(b.exists(service.Name), b.system)
+			applyErr = err
+			if err == nil {
+				applyErr = b.startWithOptions(options, service.enabled(), service.MacOSResourceLimits)
+			}
 		}
 		if applyErr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", service.Name, applyErr))
@@ -1033,7 +1005,7 @@ func (b *darwinBackend) inspectDeclaration(action string, args []string) error {
 }
 
 func (b *darwinBackend) prepareDeclaration(service serviceDeclaration) (darwinServiceConfig, error) {
-	options, err := parseStart(service.startArgs(b.exists(service.Name), b.system))
+	options, err := service.startOptions(b.exists(service.Name), b.system)
 	if err != nil {
 		return darwinServiceConfig{}, err
 	}

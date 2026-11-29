@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -9,30 +8,14 @@ import (
 )
 
 func (a *application) exportConfig(args []string) error {
-	if len(args) != 1 {
-		return errors.New("export requires one service name or all")
-	}
-	var names []string
-	var err error
-	if args[0] == "all" {
-		names, err = a.managedNames()
-	} else {
-		if err := validateName(args[0]); err != nil {
-			return err
-		}
-		names = []string{args[0]}
-	}
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
+	return forEachService(args, a.managedNames, func(name string) error {
 		config, err := a.readServiceConfig(name)
 		if err != nil {
 			return fmt.Errorf("export %s: %w", name, err)
 		}
 		writeDeclaration(a.stdout, name, config)
-	}
-	return nil
+		return nil
+	})
 }
 
 func writeDeclaration(w io.Writer, name string, config persistedStartConfig) {

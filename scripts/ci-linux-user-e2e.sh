@@ -38,7 +38,7 @@ trap diagnose ERR
 trap cleanup EXIT
 cleanup
 
-"$SPM" start --name "$MAIN" --cwd /tmp --restart no --wait --wait-command /bin/true -- /bin/sh -c "echo $MARKER; exec /bin/sleep 300"
+"$SPM" start --name "$MAIN" --cwd /tmp --restart no --wait --wait-command /bin/true /bin/sh -- -c "echo $MARKER; exec /bin/sleep 300"
 systemctl --user is-active --quiet "spm-$MAIN.service"
 systemctl --user is-enabled --quiet "spm-$MAIN.service"
 "$SPM" logs --lines 20 --output cat --grep "$MARKER" "$MAIN" | grep -F "$MARKER"
@@ -51,14 +51,14 @@ test "$(systemctl --user is-enabled "spm-$MAIN.service" || true)" = disabled
 "$SPM" enable "$MAIN"
 systemctl --user is-active --quiet "spm-$MAIN.service"
 
-"$SPM" start --name "$DEPENDENCY" --no-enable --restart no -- /bin/sleep 300
+"$SPM" start --name "$DEPENDENCY" --no-enable --restart no /bin/sleep -- 300
 "$SPM" stop "$DEPENDENCY"
 "$SPM" start --name "$DEPENDENT" --no-enable --restart no \
-  --requires "spm-$DEPENDENCY.service" --after "spm-$DEPENDENCY.service" -- /bin/sleep 300
+  --requires "spm-$DEPENDENCY.service" --after "spm-$DEPENDENCY.service" /bin/sleep -- 300
 systemctl --user is-active --quiet "spm-$DEPENDENCY.service"
 systemctl --user is-active --quiet "spm-$DEPENDENT.service"
 
-"$SPM" start --name "$CRASHING" --no-enable --restart on-failure --restart-sec 100ms -- /bin/sleep 300
+"$SPM" start --name "$CRASHING" --no-enable --restart on-failure --restart-sec 100ms /bin/sleep -- 300
 CRASH_DROPIN=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/spm-$CRASHING.service.d
 mkdir -p "$CRASH_DROPIN"
 printf '[Service]\nExecStart=\nExecStart=/bin/sh -c "sleep 0.2; exit 23"\n' >"$CRASH_DROPIN/crash.conf"
@@ -95,7 +95,7 @@ test "$(systemctl --user is-enabled "spm-$DECLARED.service" || true)" = disabled
 systemctl --user is-active --quiet "spm-$DECLARED.service"
 "$SPM" diff "$TOML" | grep -F $'unchanged\t'"$DECLARED"
 
-"$SPM" schedule --name "$SCHEDULE" --cron '*/5 * * 1 * 1-5' --timezone UTC --persistent --run-now -- /usr/bin/touch "$SCHEDULE_MARKER"
+"$SPM" schedule --name "$SCHEDULE" --cron '*/5 * * 1 * 1-5' --timezone UTC --persistent --run-now /usr/bin/touch -- "$SCHEDULE_MARKER"
 test -e "$SCHEDULE_MARKER"
 SCHEDULE_TIMER=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/spm-$SCHEDULE.timer
 test -f "$SCHEDULE_TIMER"

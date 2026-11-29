@@ -286,8 +286,7 @@ $accountLine
     # remain covered below by the SCM account matrix.
     if ($system) { $scheduleArguments += @('--user', 'SYSTEM') }
     $scheduleArguments += @(
-        '--',
-        $powershell, '-NoProfile', '-NonInteractive', '-Command',
+        $powershell, '--', '-NoProfile', '-NonInteractive', '-Command',
         "Add-Content -LiteralPath '$($scheduleMarker.Replace("'", "''"))' -Value ([DateTime]::UtcNow.ToString('O'))"
     )
     Invoke-Spm $scheduleArguments | Out-Null
@@ -372,7 +371,7 @@ $scheduleAccountLine
     $rotationBytes = 11MB
     $rotationArguments = @('schedule', '--name', $rotation, '--on-boot', '24h', '--no-enable')
     if ($system) { $rotationArguments += @('--user', 'SYSTEM') }
-    $rotationArguments += @('--', $powershell, '-NoProfile', '-NonInteractive', '-Command', "[Console]::Out.Write(('x' * $rotationBytes))")
+    $rotationArguments += @($powershell, '--', '-NoProfile', '-NonInteractive', '-Command', "[Console]::Out.Write(('x' * $rotationBytes))")
     Invoke-Spm $rotationArguments | Out-Null
     Invoke-Spm @('run', $rotation) | Out-Null
     $rotationLog = Join-Path $data "services\$rotation\service.log"
@@ -384,7 +383,7 @@ $scheduleAccountLine
     if (-not $system) {
         Write-Host '==> User crash/restart policy'
         $powershell = (Get-Command powershell.exe).Source
-        Invoke-Spm @('start', '--name', $crashing, '--no-enable', '--restart', 'on-failure', '--restart-sec', '200ms', '--', $powershell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $workload, '-IntervalSeconds', '1', '-ExitAfter', '1', '-ExitCode', '23') | Out-Null
+        Invoke-Spm @('start', '--name', $crashing, '--no-enable', '--restart', 'on-failure', '--restart-sec', '200ms', $powershell, '--', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $workload, '-IntervalSeconds', '1', '-ExitAfter', '1', '-ExitCode', '23') | Out-Null
         for ($attempt = 0; $attempt -lt 60; $attempt++) {
             $row = Get-SpmRow $crashing
             if ($null -ne $row -and [int]$row.restarts -ge 2) { break }

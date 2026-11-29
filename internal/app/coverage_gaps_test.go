@@ -246,7 +246,7 @@ func TestUpdateFromSavedConfigAndDescribe(t *testing.T) {
 	if err := a.updateFromSavedConfig("svc"); err == nil {
 		t.Fatal("updating an unmanaged service unexpectedly succeeded")
 	}
-	if err := a.start([]string{"--name", "svc", "--cwd", a.unitDir, "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--name", "svc", "--cwd", a.unitDir, "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.updateFromSavedConfig("svc"); err != nil {
@@ -263,7 +263,7 @@ func TestUpdateFromSavedConfigAndDescribe(t *testing.T) {
 		t.Fatal("describing an unmanaged service unexpectedly succeeded")
 	}
 
-	if err := a.schedule([]string{"--name", "backup", "--cron", "*/30 * * * *", "--", "go", "version"}); err != nil {
+	if err := a.schedule([]string{"--name", "backup", "--cron", "*/30 * * * *", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.updateFromSavedConfig("backup"); err != nil {
@@ -542,7 +542,7 @@ func TestPrepareRejectsInvalidOptions(t *testing.T) {
 	}
 	base := func(t *testing.T) startOptions {
 		t.Helper()
-		options, err := parseStart([]string{"--name", "api", "--cwd", directory, "--", "go", "version"})
+		options, err := parseStart([]string{"--name", "api", "--cwd", directory, "go", "--", "version"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -607,7 +607,7 @@ func TestInstallInstancesReplacementAndRollback(t *testing.T) {
 	}
 	instanceArgs := func(a *application, count string, extra ...string) []string {
 		args := append([]string{"--name", "api", "--cwd", a.unitDir, "--instances", count}, extra...)
-		return append(args, "--", "go", "version")
+		return append(args, "go", "--", "version")
 	}
 
 	a, _ := newApp(t)
@@ -656,7 +656,7 @@ func TestInstallPreparedCompanionFailuresRollBack(t *testing.T) {
 	addFakeExecutableToPath(t, "systemctl")
 	args := func(a *application, extra ...string) []string {
 		base := []string{"--name", "api", "--cwd", a.unitDir, "--cron-restart", "0 3 * * *", "--health-command", "go version", "--enable"}
-		return append(append(base, extra...), "--", "go", "version")
+		return append(append(base, extra...), "go", "--", "version")
 	}
 	for _, target := range []string{"daemon-reload", cronRestartTimerName("api"), healthTimerName("api"), "enable --now " + unitName("api"), "restart " + unitName("api")} {
 		fail := ""
@@ -682,7 +682,7 @@ func TestInstallPreparedCompanionFailuresRollBack(t *testing.T) {
 		fail = ""
 	}
 	a, _ := newTestApplication(t, &fakeRunner{})
-	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--user", "nobody", "--", "go", "version"}); err == nil {
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--user", "nobody", "go", "--", "version"}); err == nil {
 		t.Fatal("--user without --system unexpectedly accepted")
 	}
 }

@@ -90,9 +90,9 @@ try {
     Assert-True ((Test-Path -LiteralPath $installedSupervisor) -and (Test-Path -LiteralPath $installedScheduler)) "Installer did not install the runtimes"
 
     # Upgrade while services and the scheduler run from the installed runtimes.
-    & $installedExecutable start --name upgrade-probe -- powershell.exe -NoProfile -Command "Start-Sleep 600"
+    & $installedExecutable start --name upgrade-probe powershell.exe -- -NoProfile -Command "Start-Sleep 600"
     Assert-True ($LASTEXITCODE -eq 0) "Could not start the upgrade probe service"
-    & $installedExecutable schedule --name upgrade-cron --cron "0 4 * * *" -- cmd.exe /c exit 0
+    & $installedExecutable schedule --name upgrade-cron --cron "0 4 * * *" cmd.exe -- /c exit 0
     Assert-True ($LASTEXITCODE -eq 0) "Could not schedule the upgrade probe job"
     $probeState = Join-Path $dataRoot "services\upgrade-probe\state.json"
     $daemonPidFile = Join-Path $dataRoot "scheduler-state\run.lock\pid"

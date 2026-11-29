@@ -144,22 +144,19 @@ func (a *application) apply(args []string) error {
 	}
 	var errs []error
 	for _, service := range services {
-		startArgs := service.startArgs(a.exists(service.Name), a.system)
 		var applyErr error
 		if service.hasSchedule() {
-			var scheduleArgs []string
-			for _, option := range [][2]string{{"--cron", service.Schedule}, {"--on-boot", service.TimerOnBoot}, {"--interval", service.TimerInterval}, {"--randomized-delay", service.TimerRandomDelay}} {
-				if option[1] != "" {
-					scheduleArgs = append(scheduleArgs, option[0], option[1])
-				}
+			options, err := service.scheduleOptions(a.exists(service.Name), a.system)
+			applyErr = err
+			if err == nil {
+				applyErr = a.scheduleWithOptions(options)
 			}
-			startArgs = append(scheduleArgs, startArgs...)
-			if service.Persistent {
-				startArgs = append([]string{"--persistent"}, startArgs...)
-			}
-			applyErr = a.schedule(startArgs)
 		} else {
-			applyErr = a.startWithActivation(startArgs, service.enabled())
+			options, err := service.startOptions(a.exists(service.Name), a.system)
+			applyErr = err
+			if err == nil {
+				applyErr = a.startWithOptions(options, service.enabled())
+			}
 		}
 		if applyErr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", service.Name, applyErr))
@@ -243,7 +240,7 @@ func (a *application) printConfigDiff(name string, desired persistedStartConfig)
 }
 
 func (a *application) prepareDeclaration(service serviceDeclaration) (startOptions, persistedStartConfig, error) {
-	options, err := parseStart(service.startArgs(a.exists(service.Name), a.system))
+	options, err := service.startOptions(a.exists(service.Name), a.system)
 	if err != nil {
 		return options, persistedStartConfig{}, err
 	}
@@ -391,11 +388,33 @@ func (service serviceDeclaration) startArgs(force, system bool) []string {
 		args = append(args, "--health-retries", strconv.Itoa(service.HealthRetries))
 	}
 	if service.Script != "" {
-		args = append(args, service.Script)
-		return append(args, service.Args...)
+		return appendCommandArgs(args, service.Script, service.Args)
 	}
-	args = append(args, "--")
-	return append(args, service.Command...)
+	if len(service.Command) == 0 {
+		return args
+	}
+	return appendCommandArgs(args, service.Command[0], service.Command[1:])
+}
+
+func (service serviceDeclaration) startOptions(force, system bool) (startOptions, error) {
+	options, err := parseStart(service.startArgs(force, system))
+	options.explicitCmd = service.Script == ""
+	return options, err
+}
+
+func (service serviceDeclaration) scheduleOptions(force, system bool) (scheduleOptions, error) {
+	var args []string
+	for _, option := range [][2]string{{"--cron", service.Schedule}, {"--on-boot", service.TimerOnBoot}, {"--interval", service.TimerInterval}, {"--randomized-delay", service.TimerRandomDelay}} {
+		if option[1] != "" {
+			args = append(args, option[0], option[1])
+		}
+	}
+	if service.Persistent {
+		args = append(args, "--persistent")
+	}
+	options, err := parseSchedule(append(args, service.startArgs(force, system)...))
+	options.start.explicitCmd = service.Script == ""
+	return options, err
 }
 
 func parseServiceDeclarations(path string) ([]serviceDeclaration, error) {

@@ -102,7 +102,7 @@ wait_log() {
 if [[ ${SPM_CI_E2E_MODE:-full} == full ]]; then
   start_args=(start --name "$MAIN" --no-enable --restart no --cwd /tmp)
   [[ $SCOPE == system ]] && start_args+=(--user root --group wheel)
-  start_args+=(-- /bin/sh -c "echo $MARKER; exec /bin/sleep 20")
+  start_args+=(/bin/sh -- -c "echo $MARKER; exec /bin/sleep 20")
   command_spm "${start_args[@]}"
   wait_running "$MAIN"
   wait_log "$MAIN" "$MARKER"
@@ -124,11 +124,11 @@ if [[ ${SPM_CI_E2E_MODE:-full} == full ]]; then
   command_spm run "$MAIN"
   wait_running "$MAIN"
 
-  dependency_args=(start --name "$DEPENDENCY" --no-enable --restart no -- /bin/sleep 20)
-  dependent_args=(start --name "$DEPENDENT" --no-enable --restart no --requires "$DEPENDENCY" --after "$DEPENDENCY" -- /bin/sleep 20)
+  dependency_args=(start --name "$DEPENDENCY" --no-enable --restart no /bin/sleep -- 20)
+  dependent_args=(start --name "$DEPENDENT" --no-enable --restart no --requires "$DEPENDENCY" --after "$DEPENDENCY" /bin/sleep -- 20)
   if [[ $SCOPE == system ]]; then
-    dependency_args=(start --name "$DEPENDENCY" --no-enable --restart no --user root --group wheel -- /bin/sleep 20)
-    dependent_args=(start --name "$DEPENDENT" --no-enable --restart no --user root --group wheel --requires "$DEPENDENCY" --after "$DEPENDENCY" -- /bin/sleep 20)
+    dependency_args=(start --name "$DEPENDENCY" --no-enable --restart no --user root --group wheel /bin/sleep -- 20)
+    dependent_args=(start --name "$DEPENDENT" --no-enable --restart no --user root --group wheel --requires "$DEPENDENCY" --after "$DEPENDENCY" /bin/sleep -- 20)
   fi
   command_spm "${dependency_args[@]}"
   command_spm stop "$DEPENDENCY"
@@ -136,9 +136,9 @@ if [[ ${SPM_CI_E2E_MODE:-full} == full ]]; then
   wait_running "$DEPENDENCY"
   wait_running "$DEPENDENT"
 
-  crash_args=(start --name "$CRASHING" --no-enable --restart on-failure --restart-sec 1s -- /bin/sh -c "echo restart >> '$CRASH_LOG'; sleep 0.2; exit 23")
+  crash_args=(start --name "$CRASHING" --no-enable --restart on-failure --restart-sec 1s /bin/sh -- -c "echo restart >> '$CRASH_LOG'; sleep 0.2; exit 23")
   if [[ $SCOPE == system ]]; then
-    crash_args=(start --name "$CRASHING" --no-enable --restart on-failure --restart-sec 1s --user root --group wheel -- /bin/sh -c "echo restart >> '$CRASH_LOG'; sleep 0.2; exit 23")
+    crash_args=(start --name "$CRASHING" --no-enable --restart on-failure --restart-sec 1s --user root --group wheel /bin/sh -- -c "echo restart >> '$CRASH_LOG'; sleep 0.2; exit 23")
   fi
   command_spm "${crash_args[@]}"
   for _ in {1..80}; do
@@ -173,7 +173,7 @@ schedule_args=(schedule --name "$SCHEDULE" --cron '*/5 * * * * *' --timezone UTC
 if [[ $SCOPE == system ]]; then
   schedule_args+=(--user root --group wheel)
 fi
-schedule_args+=(-- /bin/sh -c "date -u +%FT%TZ >> '$SCHEDULE_MARKER'")
+schedule_args+=(/bin/sh -- -c "date -u +%FT%TZ >> '$SCHEDULE_MARKER'")
 command_spm "${schedule_args[@]}"
 SCHEDULE_PLIST=$PLIST_DIR/com.eyvant.spm.$SCHEDULE.plist
 test -f "$SCHEDULE_PLIST"
@@ -212,12 +212,12 @@ else
   launchd_pid() { launchctl print "$DOMAIN/$1" 2>/dev/null | awk '$1 == "pid" { print $3; exit }'; }
   run_as=()
 fi
-command_spm start --name "$STEADY" --no-enable --restart no ${run_as[@]+"${run_as[@]}"} -- /bin/sleep 300
+command_spm start --name "$STEADY" --no-enable --restart no ${run_as[@]+"${run_as[@]}"} /bin/sleep -- 300
 wait_running "$STEADY"
 STEADY_PID=$(command_spm status "$STEADY" | awk '$1 == "pid" { print $2 }')
 # Every 5 seconds, a run that lasts 8 seconds: the run lock keeps one at a time.
 command_spm schedule --name "$HOT_JOB" --cron '*/5 * * * * *' --timezone UTC --cwd /tmp ${run_as[@]+"${run_as[@]}"} \
-  -- /bin/sh -c "echo start >> '$HOT_MARKER'; sleep 8; echo end >> '$HOT_MARKER'"
+  /bin/sh -- -c "echo start >> '$HOT_MARKER'; sleep 8; echo end >> '$HOT_MARKER'"
 RUN_PID=
 for _ in {1..60}; do
   RUN_PID=$(launchd_pid "com.eyvant.spm.$HOT_JOB")
@@ -268,7 +268,7 @@ command_spm logs --scheduler | grep -E '^\[[0-9T:+-]+Z?\] scheduler [0-9]+ \(bui
 
 echo "==> macOS $SCOPE supervisor upgrade keeps the service and its output"
 command_spm start --name "$TICKER" --no-enable --restart no --cwd /tmp ${run_as[@]+"${run_as[@]}"} \
-  -- /bin/sh -c 'i=0; while true; do i=$((i + 1)); echo "tick $i"; sleep 0.5; done'
+  /bin/sh -- -c 'i=0; while true; do i=$((i + 1)); echo "tick $i"; sleep 0.5; done'
 wait_running "$TICKER"
 wait_log "$TICKER" 'tick 2'
 TICKER_PID=$(command_spm status "$TICKER" | awk '$1 == "pid" { print $2 }')
@@ -320,7 +320,7 @@ rotation_args=(schedule --name "$ROTATION" --on-boot 24h --no-enable)
 if [[ $SCOPE == system ]]; then
   rotation_args+=(--user root --group wheel)
 fi
-rotation_args+=(-- /bin/sh -c 'dd if=/dev/zero bs=1048576 count=11 2>/dev/null')
+rotation_args+=(/bin/sh -- -c 'dd if=/dev/zero bs=1048576 count=11 2>/dev/null')
 command_spm "${rotation_args[@]}"
 command_spm run "$ROTATION"
 ROTATION_LOG="$DATA_ROOT/services/$ROTATION/service.log"
@@ -335,7 +335,7 @@ command_spm logs --spm "$ROTATION" | grep -F 'scheduled run exited with code 0'
 
 echo "==> macOS $SCOPE service log rotation"
 command_spm start --name "$SERVICE_ROTATION" --no-enable --restart no ${run_as[@]+"${run_as[@]}"} \
-  -- /bin/sh -c 'dd if=/dev/zero bs=1048576 count=11 2>/dev/null; exec /bin/sleep 60'
+  /bin/sh -- -c 'dd if=/dev/zero bs=1048576 count=11 2>/dev/null; exec /bin/sleep 60'
 SERVICE_ROTATION_LOG="$DATA_ROOT/services/$SERVICE_ROTATION/service.log"
 file_size() { if [[ $SCOPE == system ]]; then sudo stat -f %z "$1" 2>/dev/null; else stat -f %z "$1" 2>/dev/null; fi; }
 for _ in {1..40}; do

@@ -11,7 +11,7 @@ func TestScheduleInstallsOneshotServiceAndTimer(t *testing.T) {
 	directory := localTempDir(t)
 	runner := &fakeRunner{}
 	a := &application{runner: runner, stdout: &strings.Builder{}, stderr: &strings.Builder{}, unitDir: directory, configDir: filepath.Join(directory, "config")}
-	if err := a.schedule([]string{"--name", "backup", "--cron", "*/30 * * * *", "--persistent", "--", "go", "version"}); err != nil {
+	if err := a.schedule([]string{"--name", "backup", "--cron", "*/30 * * * *", "--persistent", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	unit, err := os.ReadFile(a.unitPath("backup"))
@@ -60,15 +60,37 @@ func TestScheduledTaskControlTargetsTimerForEnable(t *testing.T) {
 }
 
 func TestParseScheduleRequiresCron(t *testing.T) {
-	if _, err := parseSchedule([]string{"--", "go", "version"}); err == nil {
+	if _, err := parseSchedule([]string{"go", "--", "version"}); err == nil {
 		t.Fatal("schedule without --cron unexpectedly succeeded")
+	}
+}
+
+func TestParseScheduleKeepsOptionValuesAndScriptArguments(t *testing.T) {
+	options, err := parseSchedule([]string{"--description", "--run-now", "--interval", "1h", "cleanup.sh", "--", "--cron", "literal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options.runNow || options.start.description != "--run-now" || strings.Join(options.start.command, " ") != "cleanup.sh --cron literal" {
+		t.Fatalf("option values or arguments were interpreted as timer flags: %+v", options)
+	}
+	if _, err := parseSchedule([]string{"--interval", "1h", "cleanup.sh", "backup.sh"}); err == nil {
+		t.Fatal("schedule accepted multiple scripts")
+	}
+	if _, err := parseSchedule([]string{"--interval", "1h", "--", "./cleanup.sh", "--dry-run"}); err == nil {
+		t.Fatal("schedule accepted the script after --")
+	}
+	service := serviceDeclaration{Name: "cleanup", Script: "cleanup.sh", Args: []string{"--interval", "literal"}}
+	args := append([]string{"--interval", "1h"}, service.startArgs(false, false)...)
+	options, err = parseSchedule(args)
+	if err != nil || strings.Join(options.start.command, " ") != "cleanup.sh --interval literal" {
+		t.Fatalf("declaration arguments changed: %v, %v", options.start.command, err)
 	}
 }
 
 func TestScheduleSupportsBootAndIntervalTimers(t *testing.T) {
 	directory := localTempDir(t)
 	a := &application{runner: &fakeRunner{}, stdout: &strings.Builder{}, stderr: &strings.Builder{}, unitDir: directory, configDir: filepath.Join(directory, "config")}
-	if err := a.schedule([]string{"--name", "sync", "--on-boot", "5min", "--interval", "30min", "--randomized-delay", "2min", "--", "go", "version"}); err != nil {
+	if err := a.schedule([]string{"--name", "sync", "--on-boot", "5min", "--interval", "30min", "--randomized-delay", "2min", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	timer, err := os.ReadFile(a.scheduleTimerPath("sync"))
@@ -86,7 +108,7 @@ func TestScheduleSupportsBootAndIntervalTimers(t *testing.T) {
 }
 
 func TestScheduleIntervalOnlySetsInitialAndRepeatingTrigger(t *testing.T) {
-	options, err := parseSchedule([]string{"--interval", "15min", "--", "go", "version"})
+	options, err := parseSchedule([]string{"--interval", "15min", "go", "--", "version"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,10 +121,10 @@ func TestScheduleIntervalOnlySetsInitialAndRepeatingTrigger(t *testing.T) {
 }
 
 func TestScheduleIntervalSupportsSecondPrecision(t *testing.T) {
-	if _, err := parseSchedule([]string{"--interval", "1s", "--", "go", "version"}); err != nil {
+	if _, err := parseSchedule([]string{"--interval", "1s", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseSchedule([]string{"--interval", "500ms", "--", "go", "version"}); err == nil {
+	if _, err := parseSchedule([]string{"--interval", "500ms", "go", "--", "version"}); err == nil {
 		t.Fatal("sub-second interval unexpectedly accepted")
 	}
 }
@@ -124,13 +146,13 @@ func TestReadScheduleDescribesNonCronTimer(t *testing.T) {
 
 func TestParseAndValidateScheduleRejectInvalidCombinations(t *testing.T) {
 	parseCases := [][]string{
-		{"--cron"}, {"--persistent=true", "--cron", "* * * * *", "--", "go"},
-		{"--persistent", "--on-boot", "1s", "--", "go"},
-		{"--interval", "nonsense", "--", "go"}, {"--interval", "500ms", "--", "go"},
-		{"--on-boot", "nonsense", "--", "go"}, {"--randomized-delay", "nonsense", "--interval", "1s", "--", "go"},
-		{"--on-boot", "1s", "--timezone", "UTC", "--", "go"},
-		{"--cron", "bad cron", "--", "go"}, {"--cron", "* * * * *", "--instances", "2", "--", "go"},
-		{"--cron", "* * * * *", "--type", "simple", "--", "go"},
+		{"--cron"}, {"--persistent=true", "--cron", "* * * * *", "go"},
+		{"--persistent", "--on-boot", "1s", "go"},
+		{"--interval", "nonsense", "go"}, {"--interval", "500ms", "go"},
+		{"--on-boot", "nonsense", "go"}, {"--randomized-delay", "nonsense", "--interval", "1s", "go"},
+		{"--on-boot", "1s", "--timezone", "UTC", "go"},
+		{"--cron", "bad cron", "go"}, {"--cron", "* * * * *", "--instances", "2", "go"},
+		{"--cron", "* * * * *", "--type", "simple", "go"},
 	}
 	for _, args := range parseCases {
 		if _, err := parseSchedule(args); err == nil {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -112,6 +113,9 @@ func (a *application) completionCandidates(args []string) []string {
 	if command == "help" {
 		return filterCompletionCandidates(completionCommands, current)
 	}
+	if (command == "start" || command == "schedule") && slices.Contains(commandArgs, "--") {
+		return nil
+	}
 	if values := completionValueCandidates(commandArgs, current); values != nil {
 		return values
 	}
@@ -120,9 +124,7 @@ func (a *application) completionCandidates(args []string) []string {
 	}
 	switch command {
 	case "start":
-		if len(commandArgs) == 0 {
-			return filterCompletionCandidates(append(a.completionServiceNames(false), startCompletionOptions...), current)
-		}
+		return filterCompletionCandidates(append(a.completionServiceNames(len(commandArgs) == 0), startCompletionOptions...), current)
 	case "schedule":
 		return filterCompletionCandidates(scheduleCompletionOptions, current)
 	case "import":
@@ -131,7 +133,7 @@ func (a *application) completionCandidates(args []string) []string {
 				return sources
 			}
 		}
-	case "run", "status", "show", "describe", "cat", "edit", "security", "health", "history":
+	case "edit", "history":
 		return filterCompletionCandidates(a.completionServiceNames(false), current)
 	case "logs":
 		return filterCompletionCandidates(a.completionServiceNames(true), current)
@@ -150,7 +152,7 @@ func (a *application) completionCandidates(args []string) []string {
 			}
 			return filterCompletionCandidates(names, current)
 		}
-	case "restart", "stop", "reload", "enable", "disable", "delete", "remove", "rm":
+	case "run", "status", "show", "describe", "cat", "security", "health", "restart", "stop", "reload", "enable", "disable", "delete", "remove", "rm", "export":
 		return filterCompletionCandidates(a.completionServiceNames(true), current)
 	case "set", "unset", "rollback":
 		if len(commandArgs) == 0 {
@@ -161,8 +163,6 @@ func (a *application) completionCandidates(args []string) []string {
 		if len(commandArgs) < 2 {
 			return filterCompletionCandidates(a.completionServiceNames(false), current)
 		}
-	case "export":
-		return filterCompletionCandidates(a.completionServiceNames(true), current)
 	case "completion":
 		return filterCompletionCandidates([]string{"bash", "zsh", "fish", "powershell"}, current)
 	}

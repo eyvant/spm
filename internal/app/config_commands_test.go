@@ -232,7 +232,7 @@ func TestRollbackInstallsSelectedHistoryRevision(t *testing.T) {
 	}
 }
 
-func TestExportConfigSingleAllAndErrors(t *testing.T) {
+func TestExportConfigSelectorsAndErrors(t *testing.T) {
 	directory := localTempDir(t)
 	var output strings.Builder
 	a := &application{runner: &fakeRunner{}, stdout: &output, stderr: io.Discard, unitDir: directory, configDir: filepath.Join(directory, "config")}
@@ -257,7 +257,16 @@ func TestExportConfigSingleAllAndErrors(t *testing.T) {
 			t.Errorf("all export missing %q: %s", name, output.String())
 		}
 	}
-	for _, args := range [][]string{nil, {"api", "worker"}, {"bad/name"}, {"missing"}} {
+	output.Reset()
+	if err := a.exportConfig([]string{"worker", "missing", "api", "worker"}); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("multi-service export error = %v", err)
+	}
+	got := output.String()
+	if strings.Count(got, `name = "worker"`) != 1 || strings.Count(got, `name = "api"`) != 1 ||
+		strings.Index(got, `name = "worker"`) > strings.Index(got, `name = "api"`) {
+		t.Fatalf("multi-service export = %q", got)
+	}
+	for _, args := range [][]string{nil, {"api", "all"}, {"bad/name"}, {"missing"}} {
 		if err := a.exportConfig(args); err == nil {
 			t.Errorf("exportConfig(%v) unexpectedly succeeded", args)
 		}

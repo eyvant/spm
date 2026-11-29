@@ -265,11 +265,7 @@ func (a *application) run(args []string) error {
 	case "schedule":
 		return a.schedule(args[1:])
 	case "run":
-		name, err := oneName(args[1:])
-		if err != nil {
-			return err
-		}
-		return a.control("start", name)
+		return a.controlMany("start", args[1:])
 	case "list", "ls", "status-all":
 		options, err := parseList(args[1:])
 		if err != nil {
@@ -286,13 +282,11 @@ func (a *application) run(args []string) error {
 		}
 		return a.doctor()
 	case "status":
-		return a.status(oneName(args[1:]))
+		return forEachService(args[1:], a.managedNames, func(name string) error {
+			return a.status(name, nil)
+		})
 	case "show", "describe":
-		name, err := oneName(args[1:])
-		if err != nil {
-			return err
-		}
-		return a.describe(name)
+		return forEachService(args[1:], a.managedNames, a.describe)
 	case "restart", "stop", "enable", "disable":
 		return a.controlMany(args[0], args[1:])
 	case "reload":
@@ -303,7 +297,11 @@ func (a *application) run(args []string) error {
 		return a.removeMany(args[1:])
 	case "logs":
 		return a.logs(args[1:])
-	case "cat", "edit":
+	case "cat":
+		return forEachService(args[1:], a.managedNames, func(name string) error {
+			return a.inspectUnit("cat", name, nil)
+		})
+	case "edit":
 		name, err := oneName(args[1:])
 		return a.inspectUnit(args[0], name, err)
 	case "startup":
@@ -315,22 +313,16 @@ func (a *application) run(args []string) error {
 	case "native":
 		return a.native(args[1:])
 	case "security":
-		name, err := oneName(args[1:])
-		if err != nil {
-			return err
-		}
-		if !a.exists(name) {
-			return fmt.Errorf("service %q is not managed by spm", name)
-		}
-		return a.runner.Interactive(a.input(), a.stdout, a.stderr, "systemd-analyze", append(a.systemctlArgs("security"), a.serviceUnits(name)[0])...)
+		return forEachService(args[1:], a.managedNames, func(name string) error {
+			if !a.exists(name) {
+				return fmt.Errorf("service %q is not managed by spm", name)
+			}
+			return a.runner.Interactive(a.input(), a.stdout, a.stderr, "systemd-analyze", append(a.systemctlArgs("security"), a.serviceUnits(name)[0])...)
+		})
 	case "export":
 		return a.exportConfig(args[1:])
 	case "health":
-		name, err := oneName(args[1:])
-		if err != nil {
-			return err
-		}
-		return a.healthStatus(name)
+		return forEachService(args[1:], a.managedNames, a.healthStatus)
 	case "health-probe":
 		return a.healthProbeCLI(args[1:])
 	case "import":
@@ -368,16 +360,16 @@ Usage:
   spm [--system] <command> [options]
 
 Common commands:
-  spm start [options] <script> [arguments]
-  spm start [options] -- <command> [arguments]
-  spm start <name>
-  spm schedule [options] <script|-- command>
-  spm run <name>
+  spm start [options] <script|executable>... [-- arguments]
+  spm start <name...|all>
+  spm schedule [options] <script|executable> [-- arguments]
+  spm run <name...|all>
   spm list [--json] [--watch[=DURATION]]
-  spm status <name>
-  spm show|describe <name>
+  spm status <name...|all>
+  spm show|describe <name...|all>
   spm logs [options] [name...|all]
-  spm cat|edit <name>
+  spm cat <name...|all>
+  spm edit <name>
   spm restart [--update] <name...|all>
   spm stop|reload|enable|disable <name...|all>
   spm signal <SIGNAL> <name...|all> [--all-processes]
@@ -391,9 +383,9 @@ Common commands:
   spm apply spm.toml
   spm validate spm.toml
   spm diff spm.toml
-  spm security <name>
-  spm export <name|all>
-  spm health <name>
+  spm security <name...|all>
+  spm export <name...|all>
+  spm health <name...|all>
   spm import <unit-file> [--name NAME]
   spm import pm2 [ecosystem-file] [-o spm.toml]
   spm import supervisor [supervisord.conf] [-o spm.toml]
@@ -473,8 +465,8 @@ Start options:
 
 Examples:
   spm start ./server --name api
-  spm start --name api -- node app.js --port 3000
-  spm schedule --name backup --cron "0 2 * * *" -- ./backup
+  spm start --name api node -- app.js --port 3000
+  spm schedule --name backup --cron "0 2 * * *" ./backup
   sudo spm --system start /opt/api/server --name api
   spm logs api --follow
 `)
@@ -503,9 +495,8 @@ func printGenericCommandHelp(w io.Writer, command string) error {
 	switch command {
 	case "start":
 		fmt.Fprint(w, `Usage:
-  spm start [options] <script> [arguments]
-  spm start [options] -- <command> [arguments]
-  spm start <name>
+  spm start [options] <script|executable>... [-- arguments]
+  spm start <name...|all>
 
 Options:
   -n, --name NAME             Service name
@@ -574,13 +565,12 @@ Options:
 
 Examples:
   spm start ./server --name api
-  spm start --name api -- node app.js --port 3000
+  spm start --name api node -- app.js --port 3000
   spm start worker.py --name worker --interpreter python3
 `)
 	case "schedule":
 		fmt.Fprint(w, `Usage:
-  spm schedule [start options] [timer options] <script> [arguments]
-  spm schedule [start options] [timer options] -- <command> [arguments]
+  spm schedule [start options] [timer options] <script|executable> [-- arguments]
 
 Options:
   --cron EXPRESSION           Five- or 6-field cron schedule (optional seconds)
@@ -594,7 +584,7 @@ Options:
   --no-enable                 Install without enabling the timer
 `)
 	case "run":
-		fmt.Fprintln(w, "Usage:\n  spm run <name>")
+		fmt.Fprintln(w, "Usage:\n  spm run <name...|all>")
 	case "logs":
 		fmt.Fprint(w, `Usage:
   spm logs [options] [name...|all]
@@ -629,10 +619,10 @@ Options may appear before or after the service name.
 	case "doctor":
 		fmt.Fprintln(w, "Usage:\n  spm doctor\n\nCheck the systemd manager, journal, lingering, mise, and sandbox support.")
 	case "status":
-		fmt.Fprintln(w, "Usage:\n  spm status <name>")
-	case "show", "describe":
-		fmt.Fprintf(w, "Usage:\n  spm %s <name>\n", command)
-	case "cat", "edit":
+		fmt.Fprintln(w, "Usage:\n  spm status <name...|all>")
+	case "show", "describe", "cat":
+		fmt.Fprintf(w, "Usage:\n  spm %s <name...|all>\n", command)
+	case "edit":
 		fmt.Fprintf(w, "Usage:\n  spm %s <name>\n", command)
 	case "restart", "stop", "reload", "enable", "disable":
 		if command == "restart" {
@@ -659,11 +649,11 @@ Options may appear before or after the service name.
 	case "native":
 		fmt.Fprintln(w, "Usage:\n  spm native systemd status|show|cat <name>")
 	case "security":
-		fmt.Fprintln(w, "Usage:\n  spm security <name>")
+		fmt.Fprintln(w, "Usage:\n  spm security <name...|all>")
 	case "export":
-		fmt.Fprintln(w, "Usage:\n  spm export <name|all>")
+		fmt.Fprintln(w, "Usage:\n  spm export <name...|all>")
 	case "health":
-		fmt.Fprintln(w, "Usage:\n  spm health <name>")
+		fmt.Fprintln(w, "Usage:\n  spm health <name...|all>")
 	case "import":
 		fmt.Fprintln(w, `Usage:
   spm import <unit-file> [--name NAME]
@@ -1171,20 +1161,22 @@ func (a *application) removeMany(selectors []string) error {
 }
 
 func (a *application) resolveServiceNames(selectors []string) ([]string, error) {
+	return resolveServiceNames(selectors, a.managedNames)
+}
+
+func resolveServiceNames(selectors []string, listNames func() ([]string, error)) ([]string, error) {
 	if len(selectors) == 0 {
 		return nil, errors.New("at least one service name or all is required")
 	}
 	if len(selectors) == 1 && selectors[0] == "all" {
-		return a.managedNames()
-	}
-	for _, selector := range selectors {
-		if selector == "all" {
-			return nil, errors.New(`"all" cannot be combined with service names`)
-		}
+		return listNames()
 	}
 	seen := make(map[string]bool, len(selectors))
 	names := make([]string, 0, len(selectors))
 	for _, name := range selectors {
+		if name == "all" {
+			return nil, errors.New(`"all" cannot be combined with service names`)
+		}
 		if err := validateName(name); err != nil {
 			return nil, err
 		}
@@ -1195,6 +1187,23 @@ func (a *application) resolveServiceNames(selectors []string) ([]string, error) 
 		names = append(names, name)
 	}
 	return names, nil
+}
+
+func forEachService(selectors []string, listNames func() ([]string, error), action func(string) error) error {
+	names, err := resolveServiceNames(selectors, listNames)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, name := range names {
+		if err := action(name); err != nil {
+			if len(names) == 1 {
+				return err
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 type serviceState struct {
@@ -1914,16 +1923,12 @@ func parseLogs(args []string) (logsOptions, error) {
 	if options.scheduler && len(options.names) > 0 {
 		return options, errors.New("--scheduler shows the scheduler's own log and takes no service names")
 	}
-	for _, name := range options.names {
-		if name == "all" {
-			if len(options.names) != 1 {
-				return options, errors.New(`"all" cannot be combined with service names`)
-			}
-			continue
-		}
-		if err := validateName(name); err != nil {
+	if len(options.names) != 0 && !(len(options.names) == 1 && options.names[0] == "all") {
+		names, err := resolveServiceNames(options.names, nil)
+		if err != nil {
 			return options, err
 		}
+		options.names = names
 	}
 	return options, nil
 }

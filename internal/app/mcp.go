@@ -170,10 +170,10 @@ func spmMCPTools() []mcpTool {
 			namedScopeSchema(), destructive),
 		mcpToolDefinition("spm_run_cli", "Run advanced spm command",
 			"Run an spm CLI command that has no dedicated tool: schedule, signal, scale, set, unset, clone, history, rollback, apply, validate, diff, native, security, export, health or import. For everyday work use the focused tools instead: spm_create_service, spm_start_service, spm_stop_service, spm_restart_service, spm_get_logs, spm_show_service and spm_delete_service. "+
-				"arguments is the command line after the spm executable, one element per word with no shell quoting: the command first, then its flags and service names; in schedule, everything after \"--\" is the program and its own arguments, passed through unchanged. Put scope in the system parameter, never --system in arguments. Run [\"help\", \"<command>\"] first to see a command's flags. Unknown commands, interactive editors, logs --follow and list --watch are rejected before anything runs. "+
+				"arguments is the command line after the spm executable, one element per word with no shell quoting. For start and schedule, put the script or executable before \"--\" and its application arguments after it. Put scope in the system parameter. Run [\"help\", \"<command>\"] first to see a command's flags. Unknown commands, interactive editors, logs --follow and list --watch are rejected before anything runs. "+
 				"Returns the command's text output, or \"spm command completed successfully.\" when it prints nothing. If the command fails, the result is an error whose text is spm's error message, without any output printed before the failure. "+scopeNote,
 			objectSchema(map[string]any{
-				"arguments": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "description": "The spm command line after the executable, one element per word, excluding --system. Example: [\"schedule\", \"--name\", \"backup\", \"--cron\", \"0 2 * * *\", \"--\", \"backup.exe\"]."},
+				"arguments": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "description": "The spm command line after the executable, one element per word, excluding --system. Example: [\"schedule\", \"--name\", \"backup\", \"--cron\", \"0 2 * * *\", \"backup.exe\", \"--\", \"--dry-run\"]."},
 				"system":    systemProperty(),
 			}, []string{"arguments"}), fullCLI),
 	}
@@ -309,6 +309,9 @@ func callSPMTool(name string, raw json.RawMessage) map[string]any {
 	case "spm_show_service":
 		var args mcpNameArgs
 		if err = decodeMCPArguments(raw, &args); err == nil {
+			if err = validateName(args.Name); err != nil {
+				break
+			}
 			output, err = runSPMForMCP(args.System, "show", args.Name)
 		}
 	case "spm_get_logs":
@@ -356,6 +359,13 @@ func callSPMTool(name string, raw json.RawMessage) map[string]any {
 				err = errors.New("name and command are required")
 				break
 			}
+			if err = validateName(args.Name); err != nil {
+				break
+			}
+			if args.Command[0] == "" || strings.HasPrefix(args.Command[0], "-") {
+				err = errors.New("command must start with a script or executable")
+				break
+			}
 			command := []string{"start", "--name", args.Name}
 			if args.Cwd != "" {
 				command = append(command, "--cwd", args.Cwd)
@@ -369,14 +379,19 @@ func callSPMTool(name string, raw json.RawMessage) map[string]any {
 			if args.Force {
 				command = append(command, "--force")
 			}
-			command = append(command, "--")
-			command = append(command, args.Command...)
+			command = appendCommandArgs(command, args.Command[0], args.Command[1:])
 			output, err = runSPMForMCP(args.System, command...)
 		}
 	case "spm_start_service", "spm_restart_service", "spm_stop_service", "spm_enable_service", "spm_disable_service", "spm_delete_service":
 		var args mcpNameArgs
 		if err = decodeMCPArguments(raw, &args); err == nil {
+			if err = validateName(args.Name); err != nil {
+				break
+			}
 			command := strings.TrimSuffix(strings.TrimPrefix(name, "spm_"), "_service")
+			if command == "start" {
+				command = "run"
+			}
 			output, err = runSPMForMCP(args.System, command, args.Name)
 		}
 	case "spm_run_cli":

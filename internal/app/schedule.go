@@ -76,6 +76,10 @@ func (a *application) schedule(args []string) error {
 	if err != nil {
 		return err
 	}
+	return a.scheduleWithOptions(options)
+}
+
+func (a *application) scheduleWithOptions(options scheduleOptions) error {
 	if options.start.name == "" {
 		options.start.name = inferName(options.start.command, options.start.explicitCmd)
 	}
@@ -108,46 +112,13 @@ func (a *application) schedule(args []string) error {
 
 func parseSchedule(args []string) (scheduleOptions, error) {
 	var options scheduleOptions
-	var startArgs []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			startArgs = append(startArgs, args[i:]...)
-			break
-		}
-		key, inline, hasInline := strings.Cut(arg, "=")
-		switch key {
-		case "--cron", "--on-boot", "--interval", "--randomized-delay":
-			value := inline
-			if !hasInline {
-				if i+1 >= len(args) {
-					return options, fmt.Errorf("%s requires a value", key)
-				}
-				i++
-				value = args[i]
-			}
-			switch key {
-			case "--cron":
-				options.expression = value
-			case "--on-boot":
-				options.onBoot = value
-			case "--interval":
-				options.interval = value
-			case "--randomized-delay":
-				options.randomDelay = value
-			}
-		case "--persistent", "--run-now":
-			if hasInline {
-				return options, fmt.Errorf("%s does not accept a value", key)
-			}
-			if key == "--persistent" {
-				options.persistent = true
-			} else {
-				options.runNow = true
-			}
-		default:
-			startArgs = append(startArgs, arg)
-		}
+	if len(args) == 0 {
+		return options, errors.New("schedule requires --cron, --on-boot, or --interval")
+	}
+	var applicationArgs []string
+	start, err := parseStartOptions(args, &applicationArgs, &options)
+	if err != nil {
+		return options, err
 	}
 	if options.expression == "" && options.onBoot == "" && options.interval == "" {
 		return options, errors.New("schedule requires --cron, --on-boot, or --interval")
@@ -176,8 +147,7 @@ func parseSchedule(args []string) (scheduleOptions, error) {
 		}
 		options.calendar = calendar
 	}
-	start, err := parseStart(startArgs)
-	if err != nil {
+	if err := start.setSingleCommand(applicationArgs); err != nil {
 		return options, err
 	}
 	start.restart = "no"
@@ -199,6 +169,44 @@ func parseSchedule(args []string) (scheduleOptions, error) {
 	options.calendar = withTimezone(options.calendar, start.timezone)
 	options.start = start
 	return options, nil
+}
+
+// parseOption returns the number of tokens consumed, including the flag.
+func (options *scheduleOptions) parseOption(key, value string, inline bool, remaining []string) (int, error) {
+	switch key {
+	case "--cron", "--on-boot", "--interval", "--randomized-delay":
+		consumed := 1
+		if !inline {
+			if len(remaining) == 0 {
+				return 0, fmt.Errorf("%s requires a value", key)
+			}
+			value = remaining[0]
+			consumed++
+		}
+		switch key {
+		case "--cron":
+			options.expression = value
+		case "--on-boot":
+			options.onBoot = value
+		case "--interval":
+			options.interval = value
+		case "--randomized-delay":
+			options.randomDelay = value
+		}
+		return consumed, nil
+	case "--persistent", "--run-now":
+		if inline {
+			return 0, fmt.Errorf("%s does not accept a value", key)
+		}
+		if key == "--persistent" {
+			options.persistent = true
+		} else {
+			options.runNow = true
+		}
+		return 1, nil
+	default:
+		return 0, nil
+	}
 }
 
 func (a *application) installScheduled(options startOptions, config persistedStartConfig, calendar string, runNow bool) (returnErr error) {

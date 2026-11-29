@@ -55,6 +55,10 @@ func (b *windowsBackend) schedule(args []string) error {
 	if err != nil {
 		return err
 	}
+	return b.scheduleWithOptions(options)
+}
+
+func (b *windowsBackend) scheduleWithOptions(options scheduleOptions) error {
 	if options.start.name == "" {
 		options.start.name = inferName(options.start.command, options.start.explicitCmd)
 	}

@@ -81,7 +81,8 @@ func TestMCPRunCLICoversAdvancedCommands(t *testing.T) {
 		t.Fatalf("result = %#v", result)
 	}
 	content := result["content"].([]map[string]any)
-	if !strings.Contains(content[0]["text"].(string), "spm schedule") {
+	help := content[0]["text"].(string)
+	if !strings.Contains(help, "spm schedule") || !strings.Contains(help, "<script|executable> [-- arguments]") {
 		t.Fatalf("unexpected help output: %#v", result)
 	}
 }
@@ -153,6 +154,9 @@ func TestMCPFocusedToolValidation(t *testing.T) {
 		raw  string
 	}{
 		{"spm_create_service", `{}`},
+		{"spm_create_service", `{"name":"api","command":["--help"]}`},
+		{"spm_show_service", `{"name":"all"}`},
+		{"spm_start_service", `{"name":"all"}`},
 		{"spm_get_logs", `{"lines":1001}`},
 		{"spm_get_logs", `{"source":"kernel"}`},
 		{"spm_get_logs", `{"source":"scheduler","names":["api"]}`},

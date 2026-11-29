@@ -276,9 +276,9 @@ func TestDarwinLocalManagementAndReporting(t *testing.T) {
 			t.Errorf("run(%v) unexpectedly succeeded", args)
 		}
 	}
-	for _, selectors := range [][]string{nil, {"all", "api"}, {"missing"}, {"bad/name"}} {
-		if _, err := b.selectNames(selectors); err == nil {
-			t.Errorf("selectNames(%v) unexpectedly succeeded", selectors)
+	for _, selectors := range [][]string{nil, {"all", "api"}, {"bad/name"}} {
+		if _, err := resolveServiceNames(selectors, b.names); err == nil {
+			t.Errorf("resolveServiceNames(%v) unexpectedly succeeded", selectors)
 		}
 	}
 	if err := b.removeMany([]string{"all"}); err == nil {
@@ -364,7 +364,7 @@ func TestDarwinNativeLifecycleWithCommandBoundary(t *testing.T) {
 	root := t.TempDir()
 	var output bytes.Buffer
 	b := &darwinBackend{root: root, plistDir: filepath.Join(root, "plists"), uid: os.Getuid(), stdout: &output, stderr: io.Discard}
-	if err := b.start([]string{"--name", "api", "--no-enable", "--", "go", "version"}); err != nil {
+	if err := b.start([]string{"--name", "api", "--no-enable", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"restart", "stop", "enable", "disable"} {
@@ -375,7 +375,7 @@ func TestDarwinNativeLifecycleWithCommandBoundary(t *testing.T) {
 	if err := b.native([]string{"launchd", "print", "api"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.schedule([]string{"--name", "job", "--interval", "5min", "--on-boot", "1min", "--", "go", "version"}); err != nil {
+	if err := b.schedule([]string{"--name", "job", "--interval", "5min", "--on-boot", "1min", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	config, err := b.readConfig("job")
@@ -412,7 +412,7 @@ func TestDarwinUpgradeRuntimeRestartsSchedulerDaemon(t *testing.T) {
 	if err := b.upgradeRuntime(upgradeComponents{supervisor: true, scheduler: true}); err != nil || len(calls) != 0 || output.Len() != 0 {
 		t.Fatalf("empty upgrade = %v, calls %q, output %q", err, calls, output.String())
 	}
-	if err := b.schedule([]string{"--name", "job", "--interval", "5min", "--", "go", "version"}); err != nil {
+	if err := b.schedule([]string{"--name", "job", "--interval", "5min", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	calls, output = nil, bytes.Buffer{}

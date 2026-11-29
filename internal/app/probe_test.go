@@ -201,7 +201,7 @@ func TestStartInstallsHealthUnits(t *testing.T) {
 	addFakeExecutableToPath(t, "systemctl")
 	runner := &fakeRunner{}
 	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory, configDir: filepath.Join(directory, "config")}
-	if err := a.start([]string{"--name", "api", "--health-http", "http://127.0.0.1:3000/health", "--health-interval", "30s", "--health-action", "restart", "--", "go", "version"}); err != nil {
+	if err := a.start([]string{"--name", "api", "--health-http", "http://127.0.0.1:3000/health", "--health-interval", "30s", "--health-action", "restart", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range a.healthPaths("api") {

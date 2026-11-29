@@ -55,6 +55,10 @@ func (b *darwinBackend) schedule(args []string) error {
 	if err != nil {
 		return err
 	}
+	return b.scheduleWithOptions(options)
+}
+
+func (b *darwinBackend) scheduleWithOptions(options scheduleOptions) error {
 	if options.start.name == "" {
 		options.start.name = inferName(options.start.command, options.start.explicitCmd)
 	}

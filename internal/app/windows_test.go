@@ -378,11 +378,11 @@ func TestWindowsSelectionStatusAndLogsValidation(t *testing.T) {
 	if err := b.writeConfig(config); err != nil {
 		t.Fatal(err)
 	}
-	if names, err := b.selectNames([]string{"backup"}, false); err != nil || !reflect.DeepEqual(names, []string{"backup"}) {
-		t.Fatalf("selectNames = %v, %v", names, err)
+	if names, err := resolveServiceNames([]string{"backup", "backup"}, b.names); err != nil || !reflect.DeepEqual(names, []string{"backup"}) {
+		t.Fatalf("resolveServiceNames = %v, %v", names, err)
 	}
-	for _, selectors := range [][]string{nil, {"backup", "all"}, {"missing"}} {
-		if _, err := b.selectNames(selectors, false); err == nil {
+	for _, selectors := range [][]string{nil, {"backup", "all"}} {
+		if _, err := resolveServiceNames(selectors, b.names); err == nil {
 			t.Errorf("selectors %v unexpectedly succeeded", selectors)
 		}
 	}
@@ -657,7 +657,7 @@ func TestWindowsManagedServiceAndLogPaths(t *testing.T) {
 	if err := b.sendControl("api", "stop"); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.start([]string{"--name", "api", "--", "cmd.exe"}); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if err := b.start([]string{"--name", "api", "cmd.exe"}); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("existing start error = %v", err)
 	}
 
@@ -942,24 +942,24 @@ func TestWindowsScheduledCommandBoundaries(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"--name", "bad-group", "--interval", "1min", "--group", "staff", "--", "go", "version"},
-		{"--name", "bad-health", "--interval", "1min", "--health-http", "http://127.0.0.1", "--", "go", "version"},
-		{"--name", "bad-memory", "--interval", "1min", "--max-memory", "1G", "--", "go", "version"},
+		{"--name", "bad-group", "--interval", "1min", "--group", "staff", "go", "--", "version"},
+		{"--name", "bad-health", "--interval", "1min", "--health-http", "http://127.0.0.1", "go", "--", "version"},
+		{"--name", "bad-memory", "--interval", "1min", "--max-memory", "1G", "go", "--", "version"},
 	} {
 		if err := b.schedule(args); err == nil {
 			t.Errorf("schedule(%v) unexpectedly succeeded", args)
 		}
 	}
 	for _, args := range [][]string{
-		{"--name", "bad-user", "--user", "someone", "--", "go", "version"},
-		{"--name", "bad-group", "--group", "staff", "--", "go", "version"},
-		{"--name", "bad-memory", "--max-memory", "0", "--", "go", "version"},
+		{"--name", "bad-user", "--user", "someone", "go", "--", "version"},
+		{"--name", "bad-group", "--group", "staff", "go", "--", "version"},
+		{"--name", "bad-memory", "--max-memory", "0", "go", "--", "version"},
 	} {
 		if err := b.start(args); err == nil {
 			t.Errorf("start(%v) unexpectedly succeeded", args)
 		}
 	}
-	if err := b.schedule([]string{"--name", "nightly", "--interval", "1min", "--on-boot", "1min", "--run-now", "--", "go", "version"}); err != nil {
+	if err := b.schedule([]string{"--name", "nightly", "--interval", "1min", "--on-boot", "1min", "--run-now", "go", "--", "version"}); err != nil {
 		t.Fatal(err)
 	}
 	declaration := filepath.Join(root, "scheduled.toml")
@@ -1015,7 +1015,7 @@ func TestWindowsScheduledCommandBoundaries(t *testing.T) {
 	if err := b.deleteScheduledTask("missing"); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.schedule([]string{"--name", "broken", "--interval", "1min", "--", "go", "version"}); err == nil {
+	if err := b.schedule([]string{"--name", "broken", "--interval", "1min", "go", "--", "version"}); err == nil {
 		t.Fatal("schedule with failed task registration unexpectedly succeeded")
 	}
 	if b.exists("broken") {
