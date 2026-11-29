@@ -81,10 +81,17 @@ function Get-SpmRow([string]$Name) {
     return @($json | ConvertFrom-Json) | Where-Object name -eq $Name
 }
 
+function Get-SpmPid($Row) {
+    if ($null -eq $Row) { return 0 }
+    $property = $Row.PSObject.Properties['pid']
+    if ($null -eq $property) { return 0 }
+    return [int]$property.Value
+}
+
 function Wait-Running([string]$Name) {
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
         $row = Get-SpmRow $Name
-        if ($null -ne $row -and [int]$row.pid -gt 0) { return }
+        if ((Get-SpmPid $row) -gt 0) { return }
         Start-Sleep -Milliseconds 250
     }
     throw "$Name did not reach running state."
@@ -259,7 +266,7 @@ $accountLine
     if ($plan -notmatch "create`t$([regex]::Escape($declared))") { throw "Unexpected plan: $plan" }
     Invoke-Spm @('apply', $toml) | Out-Null
     $declaredRow = Get-SpmRow $declared
-    if ($null -eq $declaredRow -or [int]$declaredRow.pid -ne 0 -or $declaredRow.enabled -ne 'disabled') {
+    if ($null -eq $declaredRow -or (Get-SpmPid $declaredRow) -ne 0 -or $declaredRow.enabled -ne 'disabled') {
         throw "Disabled declaration did not stay stopped: $($declaredRow | ConvertTo-Json -Compress)"
     }
     Invoke-Spm @('start', $declared) | Out-Null
