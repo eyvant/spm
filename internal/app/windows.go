@@ -381,6 +381,10 @@ func (b *windowsBackend) writeConfig(config windowsServiceConfig) error {
 }
 
 func (b *windowsBackend) start(args []string) error {
+	return b.startWithActivation(args, true, 0)
+}
+
+func (b *windowsBackend) startWithActivation(args []string, activate bool, jobCPURate uint32) error {
 	options, err := parseStart(args)
 	if err != nil {
 		return err
@@ -415,13 +419,16 @@ func (b *windowsBackend) start(args []string) error {
 		if err := b.stop(options.name); err != nil {
 			return err
 		}
-		_ = b.unregister(options.name)
+		if err := b.unregister(options.name); err != nil && !activate {
+			return err
+		}
 	}
 	config := windowsServiceConfig{
 		Version: windowsStateVersion, Name: options.name, Description: options.description,
 		Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...),
-		EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, Enabled: options.enable,
-		RunAs: runAs, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...),
+		EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, MaxMemory: options.maxMemory, Enabled: options.enable,
+		JobCPURate: jobCPURate,
+		RunAs:      runAs, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...),
 	}
 	if err := b.writeConfig(config); err != nil {
 		return fmt.Errorf("write Windows service config: %w", err)
@@ -441,6 +448,10 @@ func (b *windowsBackend) start(args []string) error {
 			_ = os.RemoveAll(b.serviceDir(config.Name))
 			return err
 		}
+	}
+	if !activate {
+		fmt.Fprintf(b.stdout, "%s installed (stopped)\n", config.Name)
+		return nil
 	}
 	if err := b.startManaged(config.Name); err != nil {
 		return err
@@ -462,13 +473,16 @@ func (b *windowsBackend) start(args []string) error {
 }
 
 func rejectWindowsStartOptions(o startOptions) error {
+	if _, err := supervisor.ParseMemoryLimit(o.maxMemory); err != nil {
+		return err
+	}
 	var unsupported []string
 	checks := []struct {
 		set  bool
 		name string
 	}{
 		{o.startLimitInterval != "" || o.startLimitBurst != "", "start limits"},
-		{o.cronRestart != "", "--cron-restart"}, {o.maxMemory != "", "--max-memory"},
+		{o.cronRestart != "", "--cron-restart"},
 		{len(o.properties) > 0, "systemd resource/property options"},
 		{len(o.execStartPre)+len(o.execStartPost) > 0 || o.execStop != "" || o.execReload != "", "systemd lifecycle hooks"},
 		{len(o.onFailure) > 0, "--on-failure handlers"},
@@ -525,7 +539,7 @@ func (b *windowsBackend) apply(args []string) error {
 			}
 			applyErr = b.schedule(append(scheduleArgs, service.startArgs(b.exists(service.Name), b.system)...))
 		} else {
-			applyErr = b.start(service.startArgs(b.exists(service.Name), b.system))
+			applyErr = b.startWithActivation(service.startArgs(b.exists(service.Name), b.system), service.enabled(), service.WindowsJobCPURate)
 		}
 		if applyErr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", service.Name, applyErr))
@@ -569,6 +583,9 @@ func (b *windowsBackend) prepareDeclaration(service serviceDeclaration) (windows
 	options.runAsUser, options.runAsGroup = "", ""
 	timezone := options.timezone
 	if service.hasSchedule() {
+		if options.maxMemory != "" {
+			return windowsServiceConfig{}, errors.New("max_memory is not supported for scheduled tasks on Windows")
+		}
 		options.timezone = ""
 		if b.system && !windowsScheduledServiceAccount(runAs) {
 			return windowsServiceConfig{}, fmt.Errorf("scheduled system tasks currently require SYSTEM, LocalService, or NetworkService; got %q", runAs)
@@ -580,7 +597,8 @@ func (b *windowsBackend) prepareDeclaration(service serviceDeclaration) (windows
 	if err := options.prepare(); err != nil {
 		return windowsServiceConfig{}, err
 	}
-	config := windowsServiceConfig{Version: windowsStateVersion, Name: options.name, Description: options.description, Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...), EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, Enabled: options.enable, RunAs: runAs, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...)}
+	config := windowsServiceConfig{Version: windowsStateVersion, Name: options.name, Description: options.description, Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...), EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, MaxMemory: options.maxMemory, Enabled: options.enable, RunAs: runAs, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...)}
+	config.JobCPURate = service.WindowsJobCPURate
 	if service.hasSchedule() {
 		config.Mode, config.Restart = "schedule", "no"
 		config.Schedule, config.Timezone, config.TimerOnBoot = service.Schedule, timezone, service.TimerOnBoot

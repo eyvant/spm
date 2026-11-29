@@ -130,10 +130,76 @@ func TestPM2FallsBackToDumpFile(t *testing.T) {
 	}
 }
 
+func TestPM2ApplyKeepsStoppedServiceInactiveWithMemoryLimit(t *testing.T) {
+	original := runPM2JList
+	t.Cleanup(func() { runPM2JList = original })
+	runPM2JList = func() ([]byte, error) {
+		return []byte(`[{"name":"worker","pm2_env":{"pm_exec_path":"go","exec_interpreter":"none","args":["version","--max-memory-restart","500M"],"status":"stopped"}}]`), nil
+	}
+	services, source, err := loadPM2Services(linuxImport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := localTempDir(t)
+	path := filepath.Join(directory, "spm.toml")
+	data := renderImportedServices("pm2", source, services)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{}
+	a := &application{runner: runner, stdout: io.Discard, stderr: io.Discard, unitDir: directory, configDir: filepath.Join(directory, "config"), system: true}
+	for _, replacing := range []bool{false, true} {
+		runner.calls = nil
+		if err := a.apply([]string{path}); err != nil {
+			t.Fatal(err)
+		}
+		stopped := false
+		for _, call := range runner.calls {
+			switch strings.Join(call.args, " ") {
+			case "disable --now spm-worker.service":
+				stopped = true
+			case "start spm-worker.service", "restart spm-worker.service", "enable --now spm-worker.service", "enable spm-worker.service":
+				t.Fatalf("apply activated stopped service: %v", call.args)
+			}
+		}
+		if stopped != replacing {
+			t.Fatalf("replacing=%v: unexpected systemctl calls: %v", replacing, runner.calls)
+		}
+	}
+	unit, err := os.ReadFile(a.unitPath("worker"))
+	if err != nil || !strings.Contains(string(unit), "MemoryMax=500M\n") {
+		t.Fatalf("unit = %s, err = %v", unit, err)
+	}
+	config, err := a.readServiceConfig("worker")
+	if err != nil || !config.InstallOnly || config.Enable {
+		t.Fatalf("saved config = %#v, err = %v", config, err)
+	}
+	data = strings.Replace(data, "enable = false", "enable = true\nautostart = false", 1)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner.calls = nil
+	if err := a.apply([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := false
+	for _, call := range runner.calls {
+		switch strings.Join(call.args, " ") {
+		case "restart spm-worker.service":
+			restarted = true
+		case "enable --now spm-worker.service", "enable spm-worker.service":
+			t.Fatalf("apply enabled autostart: %v", call.args)
+		}
+	}
+	if !restarted {
+		t.Fatalf("apply did not activate the service: %v", runner.calls)
+	}
+}
+
 func TestImportAdaptsLinuxOnlySettings(t *testing.T) {
 	service := importedService{serviceDeclaration: serviceDeclaration{Name: "api", StartLimitBurst: "5", CronRestart: "0 * * * *", MaxMemory: "1G", Properties: []string{"KillSignal=SIGQUIT"}}}
 	adaptToPlatform(&service, "windows")
-	if service.StartLimitBurst != "" || service.CronRestart != "" || service.MaxMemory != "" || service.Properties != nil || len(service.notes) != 4 {
+	if service.StartLimitBurst != "" || service.CronRestart != "" || service.MaxMemory != "1G" || service.Properties != nil || len(service.notes) != 3 {
 		t.Fatalf("windows adaptation = %#v %v", service.serviceDeclaration, service.notes)
 	}
 	var notes []string
@@ -465,5 +531,47 @@ func TestPM2ImportMovesPM2OptionsOutOfArgs(t *testing.T) {
 	cron := findImported(t, services, "cron")
 	if cron.CronRestart != "0 2 * * *" || len(cron.Args) != 0 || !hasNote(cron, "already sets it") || hasNote(cron, "into cron_restart") {
 		t.Errorf("cron = %#v, notes = %v", cron.serviceDeclaration, cron.notes)
+	}
+}
+
+func writeStoppedPM2Declaration(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "dump.pm2")
+	path := filepath.Join(dir, "spm.toml")
+	data := `[{"name":"worker","pm_exec_path":"go","exec_interpreter":"none","args":["version"],"status":"stopped","max_memory_restart":524288000}]`
+	if err := os.WriteFile(source, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"import", "pm2", source, "-o", path}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestImportSupervisorApplyKeepsAutostartFalseInactive(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "supervisord.conf")
+	path := filepath.Join(dir, "spm.toml")
+	data := "[program:worker]\ncommand=go version\ndirectory=" + dir + "\nautostart=false\n"
+	if err := os.WriteFile(source, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"import", "supervisor", source, "-o", path}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{}
+	a, _ := newTestApplication(t, runner)
+	if err := a.apply([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := a.readServiceConfig("worker")
+	if err != nil || !config.InstallOnly || config.Enable {
+		t.Fatalf("saved config = %#v, err = %v", config, err)
+	}
+	for _, call := range runner.calls {
+		if call.name == "systemctl" && len(call.args) > 0 && call.args[len(call.args)-1] == unitName("worker") {
+			t.Fatalf("apply touched activation of a new disabled service: %v", call.args)
+		}
 	}
 }

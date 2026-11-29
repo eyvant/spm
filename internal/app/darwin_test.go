@@ -25,6 +25,58 @@ func fakeDarwinRuntimes(t *testing.T) string {
 	return directory
 }
 
+func TestDarwinApplyImportedStoppedPM2Service(t *testing.T) {
+	fakeDarwinRuntimes(t)
+	var output bytes.Buffer
+	b := &darwinBackend{root: t.TempDir(), plistDir: t.TempDir(), uid: os.Getuid(), stdout: &output, stderr: io.Discard}
+	if err := b.apply([]string{writeStoppedPM2Declaration(t)}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := b.readConfig("worker")
+	if err != nil || config.Enabled || config.MaxMemory != "524288000" || !strings.Contains(output.String(), "installed (stopped)") {
+		t.Fatalf("config = %#v, output = %q, err = %v", config, output.String(), err)
+	}
+	if _, err := os.Stat(b.servicePlistPath("worker")); err != nil {
+		t.Fatalf("manual-start plist missing: %v", err)
+	}
+	if _, err := os.Stat(b.plistPath("worker")); !os.IsNotExist(err) {
+		t.Fatalf("autostart plist stat error = %v, want not exist", err)
+	}
+}
+
+func TestDarwinApplyWritesNativeResourceLimits(t *testing.T) {
+	fakeDarwinRuntimes(t)
+	b := &darwinBackend{root: t.TempDir(), plistDir: t.TempDir(), uid: os.Getuid(), stdout: io.Discard, stderr: io.Discard}
+	path := filepath.Join(t.TempDir(), "spm.toml")
+	data := `[[services]]
+name = "worker"
+command = ["/bin/echo", "ready"]
+enable = false
+[services.macos.properties.soft_resource_limits]
+NumberOfFiles = 1024
+[services.macos.properties.hard_resource_limits]
+NumberOfFiles = 4096
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.apply([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	plist, err := os.ReadFile(b.servicePlistPath("worker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"<key>SoftResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>1024</integer>",
+		"<key>HardResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>4096</integer>",
+	} {
+		if !strings.Contains(string(plist), want) {
+			t.Fatalf("plist missing %q:\n%s", want, plist)
+		}
+	}
+}
+
 func TestDarwinWritePlist(t *testing.T) {
 	runtimes := fakeDarwinRuntimes(t)
 	directory := t.TempDir()
@@ -251,7 +303,7 @@ func TestDarwinEnvironmentAndRejectedOptions(t *testing.T) {
 		t.Fatalf("environment = %#v", env)
 	}
 	options := []startOptions{
-		{startLimitBurst: "2"}, {cronRestart: "* * * * *"}, {maxMemory: "1G"},
+		{startLimitBurst: "2"}, {cronRestart: "* * * * *"}, {maxMemory: "0"},
 		{execStartPre: []string{"true"}}, {onFailure: []string{"notify"}},
 		{health: healthConfig{Probe: probeConfig{Kind: "http"}}}, {serviceType: "forking"},
 		{pidFile: "/tmp/pid"}, {timezone: "UTC"}, {instances: 2}, {sandbox: "strict"},

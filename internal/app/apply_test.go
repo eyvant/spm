@@ -21,13 +21,15 @@ user = "www-data"
 mise = true
 restart_sec = "5s"
 env = ["NODE_ENV=production"]
-properties = ["Nice=5"]
 group = "www-data"
 exec_start_pre = ["/usr/bin/test -f config.json"]
 exec_start_post = ["/usr/bin/logger api-started"]
 exec_stop = "/usr/bin/logger api-stopping"
 exec_reload = "/bin/kill -HUP $MAINPID"
 on_failure = ["notify-admin.service"]
+
+[services.linux.properties]
+Nice = "5"
 
 [[services]]
 name = "worker"
@@ -151,6 +153,82 @@ command = ["database"]
 	}
 	if services[0].Name != "database" || services[1].Name != "api" {
 		t.Fatalf("dependency order = %s, %s", services[0].Name, services[1].Name)
+	}
+}
+
+func TestParseNativeResourceDeclarations(t *testing.T) {
+	const declaration = `[[services]]
+name = "worker"
+command = ["go", "version"]
+
+[services.linux.properties]
+CPUQuota = "50%"
+
+[services.windows.properties]
+cpu_rate = 2500
+
+[services.macos.properties.soft_resource_limits]
+NumberOfFiles = 1024
+
+[services.macos.properties.hard_resource_limits]
+NumberOfFiles = 4096
+`
+	path := filepath.Join(t.TempDir(), "spm.toml")
+	if err := os.WriteFile(path, []byte(declaration), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, platform := range []string{"linux", "windows", "macos"} {
+		services, err := parseServiceDeclarationsForPlatform(path, platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := services[0]
+		var wantProperties []string
+		if platform == "linux" {
+			wantProperties = []string{"CPUQuota=50%"}
+		}
+		if service.WindowsJobCPURate != 2500 || service.MacOSResourceLimits.Soft["NumberOfFiles"] != 1024 ||
+			service.MacOSResourceLimits.Hard["NumberOfFiles"] != 4096 || !reflect.DeepEqual(service.Properties, wantProperties) {
+			t.Fatalf("%s: bad resource declarations: %+v", platform, service)
+		}
+	}
+	for _, changed := range []string{
+		strings.Replace(declaration, "2500", "10001", 1),
+		strings.Replace(declaration, "4096", "100", 1),
+		strings.Replace(declaration, "NumberOfFiles", "CPUQuota", 1),
+		strings.Replace(declaration, "windows.properties", "linux.job_object", 1),
+		strings.Replace(declaration, "windows.properties", "windows.job_object", 1),
+		strings.Replace(declaration, "macos.properties.", "macos.launchd.", 1),
+		strings.Replace(declaration, "command = [\"go\", \"version\"]", "command = [\"go\", \"version\"]\nproperties = [\"CPUQuota=25%\"]", 1),
+	} {
+		if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseServiceDeclarationsForPlatform(path, "linux"); err == nil {
+			t.Fatalf("invalid native resource declaration accepted:\n%s", changed)
+		}
+	}
+}
+
+func TestLinuxPropertiesRoundTripInGeneratedDeclarations(t *testing.T) {
+	properties := []string{"Nice=5", "ReadWritePaths=/srv/one", "ReadWritePaths=/srv/two"}
+	var exported strings.Builder
+	writeDeclaration(&exported, "worker", persistedStartConfig{Command: []string{"go", "version"}, Properties: properties})
+	imported := renderImportedServices("supervisor", "test.conf", []importedService{{
+		serviceDeclaration: serviceDeclaration{Name: "worker", Command: []string{"go", "version"}, Properties: properties},
+	}})
+	for _, document := range []string{exported.String(), imported} {
+		path := filepath.Join(t.TempDir(), "spm.toml")
+		if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		services, err := parseServiceDeclarationsForPlatform(path, "linux")
+		if err != nil {
+			t.Fatalf("parse generated declaration: %v\n%s", err, document)
+		}
+		if !reflect.DeepEqual(services[0].Properties, properties) {
+			t.Fatalf("properties = %q, want %q", services[0].Properties, properties)
+		}
 	}
 }
 
@@ -281,7 +359,7 @@ func TestSetDeclarationValueCoversAllKeys(t *testing.T) {
 		}
 	}
 	arraysByKey := map[string][]string{
-		"command": {"node", "server.js"}, "args": {"--port", "3000"}, "env": {"PORT=3000"}, "properties": {"Nice=5"},
+		"command": {"node", "server.js"}, "args": {"--port", "3000"}, "env": {"PORT=3000"},
 		"exec_start_pre": {"echo pre"}, "exec_start_post": {"echo post"}, "after": {"network.target"}, "wants": {"cache.service"},
 		"requires": {"db.service"}, "on_failure": {"notify.service"},
 	}

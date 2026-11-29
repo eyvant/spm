@@ -423,7 +423,7 @@ Start options:
   --type TYPE                 exec, simple, notify, notify-reload, forking, or idle
   --pid-file PATH             PID file for --type forking
   -i, --instances COUNT       Run COUNT instances from a template unit
-  --max-memory SIZE           Set the cgroup MemoryMax limit
+  --max-memory SIZE           Set a memory limit (restart threshold on macOS)
   --max-cpu PERCENT           Set CPUQuota, for example 200%
   --max-tasks COUNT           Set TasksMax
   --nice VALUE                Set process priority
@@ -463,7 +463,7 @@ Start options:
   --no-cron-restart           Remove an inherited cron restart schedule
   --clear-env                 Remove inherited --env values
   --no-start-limit            Remove inherited start rate limits
-  --no-max-memory             Remove an inherited MemoryMax limit
+  --no-max-memory             Remove an inherited memory limit
   --clear-properties          Remove inherited [Service] properties
   --clear-exec-hooks          Remove inherited ExecStartPre/Post/Stop/Reload
   --clear-on-failure          Remove inherited OnFailure units

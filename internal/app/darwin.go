@@ -28,28 +28,30 @@ const darwinConfigVersion = 1
 var darwinExecCommand = exec.Command
 
 type darwinServiceConfig struct {
-	Version          int      `json:"version"`
-	Name             string   `json:"name"`
-	Description      string   `json:"description"`
-	Cwd              string   `json:"cwd"`
-	Command          []string `json:"command"`
-	Env              []string `json:"env,omitempty"`
-	EnvFile          string   `json:"env_file,omitempty"`
-	Restart          string   `json:"restart"`
-	RestartSec       string   `json:"restart_sec"`
-	Enabled          bool     `json:"enabled"`
-	RunAs            string   `json:"run_as,omitempty"`
-	Group            string   `json:"group,omitempty"`
-	After            []string `json:"after,omitempty"`
-	Wants            []string `json:"wants,omitempty"`
-	Requires         []string `json:"requires,omitempty"`
-	Mode             string   `json:"mode,omitempty"`
-	Schedule         string   `json:"schedule,omitempty"`
-	Timezone         string   `json:"timezone,omitempty"`
-	TimerOnBoot      string   `json:"timer_on_boot,omitempty"`
-	TimerInterval    string   `json:"timer_interval,omitempty"`
-	TimerRandomDelay string   `json:"timer_randomized_delay,omitempty"`
-	Persistent       bool     `json:"persistent,omitempty"`
+	Version          int                    `json:"version"`
+	Name             string                 `json:"name"`
+	Description      string                 `json:"description"`
+	Cwd              string                 `json:"cwd"`
+	Command          []string               `json:"command"`
+	Env              []string               `json:"env,omitempty"`
+	EnvFile          string                 `json:"env_file,omitempty"`
+	Restart          string                 `json:"restart"`
+	RestartSec       string                 `json:"restart_sec"`
+	MaxMemory        string                 `json:"max_memory,omitempty"`
+	ResourceLimits   *launchdResourceLimits `json:"resource_limits,omitempty"`
+	Enabled          bool                   `json:"enabled"`
+	RunAs            string                 `json:"run_as,omitempty"`
+	Group            string                 `json:"group,omitempty"`
+	After            []string               `json:"after,omitempty"`
+	Wants            []string               `json:"wants,omitempty"`
+	Requires         []string               `json:"requires,omitempty"`
+	Mode             string                 `json:"mode,omitempty"`
+	Schedule         string                 `json:"schedule,omitempty"`
+	Timezone         string                 `json:"timezone,omitempty"`
+	TimerOnBoot      string                 `json:"timer_on_boot,omitempty"`
+	TimerInterval    string                 `json:"timer_interval,omitempty"`
+	TimerRandomDelay string                 `json:"timer_randomized_delay,omitempty"`
+	Persistent       bool                   `json:"persistent,omitempty"`
 }
 
 type darwinBackend struct {
@@ -323,6 +325,10 @@ func (b *darwinBackend) writeConfig(config darwinServiceConfig) error {
 }
 
 func (b *darwinBackend) start(args []string) error {
+	return b.startWithActivation(args, true, launchdResourceLimits{})
+}
+
+func (b *darwinBackend) startWithActivation(args []string, activate bool, limits launchdResourceLimits) error {
 	options, err := parseStart(args)
 	if err != nil {
 		return err
@@ -348,11 +354,16 @@ func (b *darwinBackend) start(args []string) error {
 		return err
 	}
 	if b.exists(options.name) {
-		_ = b.bootout(options.name)
+		if err := b.bootout(options.name); err != nil {
+			return err
+		}
 		_ = os.Remove(b.bootPlistPath(options.name))
 		_ = os.Remove(b.serviceBootPlistPath(options.name))
 	}
-	config := darwinServiceConfig{Version: darwinConfigVersion, Name: options.name, Description: options.description, Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...), EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, Enabled: options.enable, RunAs: runAs, Group: group, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...)}
+	config := darwinServiceConfig{Version: darwinConfigVersion, Name: options.name, Description: options.description, Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...), EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, MaxMemory: options.maxMemory, Enabled: options.enable, RunAs: runAs, Group: group, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...)}
+	if !limits.empty() {
+		config.ResourceLimits = &limits
+	}
 	if err := b.writeConfig(config); err != nil {
 		return err
 	}
@@ -365,6 +376,10 @@ func (b *darwinBackend) start(args []string) error {
 		if err := b.secureServiceData(config.Name, config.RunAs, config.Group); err != nil {
 			return err
 		}
+	}
+	if !activate {
+		fmt.Fprintf(b.stdout, "%s installed (stopped)\n", config.Name)
+		return nil
 	}
 	if err := b.startManaged(config.Name); err != nil {
 		return err
@@ -385,13 +400,16 @@ func (b *darwinBackend) start(args []string) error {
 }
 
 func rejectDarwinStartOptions(o startOptions) error {
+	if _, err := supervisor.ParseMemoryLimit(o.maxMemory); err != nil {
+		return err
+	}
 	var unsupported []string
 	checks := []struct {
 		set  bool
 		name string
 	}{
 		{o.startLimitInterval != "" || o.startLimitBurst != "", "start limits"}, {o.cronRestart != "", "--cron-restart"},
-		{o.maxMemory != "" || len(o.properties) > 0, "resource/property options"},
+		{len(o.properties) > 0, "resource/property options"},
 		{len(o.execStartPre)+len(o.execStartPost) > 0 || o.execStop != "" || o.execReload != "", "lifecycle hooks"},
 		{len(o.onFailure) > 0, "--on-failure handlers"},
 		{o.health.Probe.Kind != "", "health checks"}, {o.serviceType != "", "--type"}, {o.pidFile != "", "--pid-file"},
@@ -461,6 +479,10 @@ func renderDarwinServicePlist(config darwinServiceConfig, label, executable, roo
 	if system && config.Group != "" {
 		darwinPlistKeyString(&builder, "GroupName", config.Group)
 	}
+	if config.ResourceLimits != nil {
+		writeDarwinResourceLimits(&builder, "SoftResourceLimits", config.ResourceLimits.Soft)
+		writeDarwinResourceLimits(&builder, "HardResourceLimits", config.ResourceLimits.Hard)
+	}
 	builder.WriteString("  <key>RunAtLoad</key>\n")
 	fmt.Fprintf(&builder, "  <%t/>\n", config.Enabled)
 	switch config.Restart {
@@ -501,6 +523,22 @@ func renderDarwinServicePlist(config darwinServiceConfig, label, executable, roo
 	}
 	builder.WriteString("</dict>\n</plist>\n")
 	return builder.String()
+}
+
+func writeDarwinResourceLimits(builder *strings.Builder, name string, limits map[string]int64) {
+	if len(limits) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(limits))
+	for key := range limits {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	fmt.Fprintf(builder, "  <key>%s</key>\n  <dict>\n", name)
+	for _, key := range keys {
+		fmt.Fprintf(builder, "    <key>%s</key>\n    <integer>%d</integer>\n", darwinXMLEscape(key), limits[key])
+	}
+	builder.WriteString("  </dict>\n")
 }
 
 func darwinPlistKeyString(builder *strings.Builder, key, value string) {
@@ -965,7 +1003,7 @@ func (b *darwinBackend) apply(args []string) error {
 			}
 			applyErr = b.schedule(append(scheduleArgs, service.startArgs(b.exists(service.Name), b.system)...))
 		} else {
-			applyErr = b.start(service.startArgs(b.exists(service.Name), b.system))
+			applyErr = b.startWithActivation(service.startArgs(b.exists(service.Name), b.system), service.enabled(), service.MacOSResourceLimits)
 		}
 		if applyErr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", service.Name, applyErr))
@@ -1006,6 +1044,9 @@ func (b *darwinBackend) prepareDeclaration(service serviceDeclaration) (darwinSe
 	options.runAsUser, options.runAsGroup = "", ""
 	timezone := options.timezone
 	if service.hasSchedule() {
+		if options.maxMemory != "" {
+			return darwinServiceConfig{}, errors.New("max_memory is not supported for scheduled tasks on macOS")
+		}
 		options.timezone = ""
 	}
 	if err := rejectDarwinStartOptions(options); err != nil {
@@ -1014,7 +1055,10 @@ func (b *darwinBackend) prepareDeclaration(service serviceDeclaration) (darwinSe
 	if err := options.prepare(); err != nil {
 		return darwinServiceConfig{}, err
 	}
-	config := darwinServiceConfig{Version: darwinConfigVersion, Name: options.name, Description: options.description, Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...), EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, Enabled: options.enable, RunAs: runAs, Group: group, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...)}
+	config := darwinServiceConfig{Version: darwinConfigVersion, Name: options.name, Description: options.description, Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...), EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, MaxMemory: options.maxMemory, Enabled: options.enable, RunAs: runAs, Group: group, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...)}
+	if !service.MacOSResourceLimits.empty() {
+		config.ResourceLimits = &service.MacOSResourceLimits
+	}
 	if service.hasSchedule() {
 		config.Mode, config.Restart = "schedule", "no"
 		config.Schedule, config.Timezone, config.TimerOnBoot = service.Schedule, timezone, service.TimerOnBoot

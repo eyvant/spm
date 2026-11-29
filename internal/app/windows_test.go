@@ -18,6 +18,44 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestWindowsApplyImportedStoppedPM2Service(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	var output bytes.Buffer
+	b := &windowsBackend{root: filepath.Join(dir, "spm"), stdout: &output, stderr: io.Discard}
+	path := writeStoppedPM2Declaration(t)
+	if err := b.apply([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := b.readConfig("worker")
+	if err != nil || config.Enabled || config.MaxMemory != "524288000" || !strings.Contains(output.String(), "installed (stopped)") {
+		t.Fatalf("config = %#v, output = %q, err = %v", config, output.String(), err)
+	}
+	if state := b.readState("worker"); state.PID != 0 || state.SupervisorPID != 0 {
+		t.Fatalf("stopped worker has running processes: %#v", state)
+	}
+	if _, err := os.Stat(b.startupPath("worker")); !os.IsNotExist(err) {
+		t.Fatalf("startup shortcut stat error = %v, want not exist", err)
+	}
+}
+
+func TestWindowsApplySavesNativeCPURate(t *testing.T) {
+	dir := t.TempDir()
+	b := &windowsBackend{root: filepath.Join(dir, "spm"), stdout: io.Discard, stderr: io.Discard}
+	path := filepath.Join(dir, "spm.toml")
+	data := "[[services]]\nname = \"worker\"\ncommand = [\"go\", \"version\"]\nenable = false\n[services.windows.properties]\ncpu_rate = 2500\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.apply([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := b.readConfig("worker")
+	if err != nil || config.JobCPURate != 2500 {
+		t.Fatalf("config = %+v, err = %v", config, err)
+	}
+}
+
 func TestWindowsListIncludesSchedule(t *testing.T) {
 	var output bytes.Buffer
 	b := &windowsBackend{root: localTempDir(t), stdout: &output, stderr: io.Discard}
@@ -906,6 +944,7 @@ func TestWindowsScheduledCommandBoundaries(t *testing.T) {
 	for _, args := range [][]string{
 		{"--name", "bad-group", "--interval", "1min", "--group", "staff", "--", "go", "version"},
 		{"--name", "bad-health", "--interval", "1min", "--health-http", "http://127.0.0.1", "--", "go", "version"},
+		{"--name", "bad-memory", "--interval", "1min", "--max-memory", "1G", "--", "go", "version"},
 	} {
 		if err := b.schedule(args); err == nil {
 			t.Errorf("schedule(%v) unexpectedly succeeded", args)
@@ -914,7 +953,7 @@ func TestWindowsScheduledCommandBoundaries(t *testing.T) {
 	for _, args := range [][]string{
 		{"--name", "bad-user", "--user", "someone", "--", "go", "version"},
 		{"--name", "bad-group", "--group", "staff", "--", "go", "version"},
-		{"--name", "bad-option", "--max-memory", "1G", "--", "go", "version"},
+		{"--name", "bad-memory", "--max-memory", "0", "--", "go", "version"},
 	} {
 		if err := b.start(args); err == nil {
 			t.Errorf("start(%v) unexpectedly succeeded", args)

@@ -82,13 +82,45 @@ func writeDeclaration(w io.Writer, name string, config persistedStartConfig) {
 	for _, field := range []struct {
 		key    string
 		values []string
-	}{{"env", config.Env}, {"properties", config.Properties}, {"exec_start_pre", config.ExecStartPre}, {"exec_start_post", config.ExecStartPost}, {"after", config.After}, {"wants", config.Wants}, {"requires", config.Requires}, {"on_failure", config.OnFailure}} {
+	}{{"env", config.Env}, {"exec_start_pre", config.ExecStartPre}, {"exec_start_post", config.ExecStartPost}, {"after", config.After}, {"wants", config.Wants}, {"requires", config.Requires}, {"on_failure", config.OnFailure}} {
 		if len(field.values) > 0 {
 			builder.WriteString(field.key + " = " + stringArray(field.values) + "\n")
 		}
 	}
-	fmt.Fprintf(&builder, "mise = %t\nenable = %t\n\n", config.Mise, config.Enable)
+	enabled := config.Enable
+	if config.Mode != "schedule" {
+		enabled = !config.InstallOnly
+	}
+	fmt.Fprintf(&builder, "mise = %t\nenable = %t\n", config.Mise, enabled)
+	if enabled && !config.Enable {
+		builder.WriteString("autostart = false\n")
+	}
+	writeLinuxProperties(&builder, config.Properties)
+	builder.WriteByte('\n')
 	_, _ = io.WriteString(w, builder.String())
+}
+
+func writeLinuxProperties(builder *strings.Builder, properties []string) {
+	if len(properties) == 0 {
+		return
+	}
+	builder.WriteString("\n[services.linux.properties]\n")
+	values := make(map[string][]string, len(properties))
+	var keys []string
+	for _, property := range properties {
+		key, value, _ := strings.Cut(property, "=")
+		if _, seen := values[key]; !seen {
+			keys = append(keys, key)
+		}
+		values[key] = append(values[key], value)
+	}
+	for _, key := range keys {
+		if len(values[key]) == 1 {
+			writeTOMLString(builder, key, values[key][0])
+		} else {
+			fmt.Fprintf(builder, "%s = %s\n", key, stringArray(values[key]))
+		}
+	}
 }
 
 func writeTOMLString(builder *strings.Builder, key, value string) {

@@ -35,6 +35,7 @@ type startOptions struct {
 	mise               bool
 	force              bool
 	enable             bool
+	installOnly        bool
 	command            []string
 	explicitCmd        bool
 	maxMemory          string
@@ -132,6 +133,10 @@ func isNumericIdentity(value string) bool {
 }
 
 func (a *application) start(args []string) error {
+	return a.startWithActivation(args, true)
+}
+
+func (a *application) startWithActivation(args []string, activate bool) error {
 	options, err := parseStart(args)
 	if err != nil {
 		return err
@@ -158,6 +163,8 @@ func (a *application) start(args []string) error {
 	}
 	a.warnSandboxSupport(options)
 	savedConfig := persistedConfigFrom(options)
+	options.installOnly = !activate
+	savedConfig.InstallOnly = options.installOnly
 	return a.installPrepared(options, savedConfig)
 }
 
@@ -260,6 +267,14 @@ func (a *application) installInstances(options startOptions, savedConfig persist
 	changed = true
 	if _, err := a.runSystemctl("daemon-reload"); err != nil {
 		return fmt.Errorf("reload systemd manager: %w", err)
+	}
+	if options.installOnly {
+		if err := a.writeServiceConfig(name, savedConfig); err != nil {
+			return err
+		}
+		succeeded = true
+		fmt.Fprintf(a.stdout, "%s installed with %d instances (stopped)\n", name, options.instances)
+		return nil
 	}
 	action := []string{"start"}
 	if options.enable {
@@ -443,6 +458,27 @@ func (a *application) installPrepared(options startOptions, savedConfig persiste
 	}
 	if _, err := a.runSystemctl("daemon-reload"); err != nil {
 		return fmt.Errorf("reload systemd manager: %w", err)
+	}
+	if options.installOnly {
+		if replacing {
+			units := []string{"disable", "--now"}
+			if hadCronRestart && options.cronRestart != "" {
+				units = append(units, cronRestartTimerName(options.name))
+			}
+			if hadHealth && options.health.Probe.Kind != "" {
+				units = append(units, healthTimerName(options.name))
+			}
+			units = append(units, unitName(options.name))
+			if _, err := a.runSystemctl(units...); err != nil {
+				return fmt.Errorf("disable and stop %s: %w", options.name, err)
+			}
+		}
+		if err := a.writeServiceConfig(options.name, savedConfig); err != nil {
+			return err
+		}
+		succeeded = true
+		fmt.Fprintf(a.stdout, "%s installed as %s (stopped)\n", options.name, unitName(options.name))
+		return nil
 	}
 	if options.enable && replacing {
 		if _, err := a.runSystemctl("enable", unitName(options.name)); err != nil {
@@ -837,6 +873,7 @@ func parseStart(args []string) (startOptions, error) {
 const defaultRestartSteps = "10"
 
 type persistedStartConfig struct {
+	InstallOnly        bool         `json:"install_only,omitempty"`
 	Version            int          `json:"version"`
 	Mode               string       `json:"mode,omitempty"`
 	Schedule           string       `json:"schedule,omitempty"`

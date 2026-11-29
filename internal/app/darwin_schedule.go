@@ -68,6 +68,9 @@ func (b *darwinBackend) schedule(args []string) error {
 	options.start.runAsUser, options.start.runAsGroup = "", ""
 	timezone := options.start.timezone
 	options.start.timezone = ""
+	if options.start.maxMemory != "" {
+		return errors.New("--max-memory is not supported for scheduled tasks on macOS")
+	}
 	if err := rejectDarwinStartOptions(options.start); err != nil {
 		return err
 	}

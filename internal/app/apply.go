@@ -19,57 +19,64 @@ import (
 )
 
 type serviceDeclaration struct {
-	Name               string
-	Command            []string
-	Script             string
-	Args               []string
-	Cwd                string
-	Description        string
-	Restart            string
-	RestartSec         string
-	StartLimitInterval string
-	StartLimitBurst    string
-	CronRestart        string
-	Env                []string
-	EnvFile            string
-	Interpreter        string
-	Mise               bool
-	Enable             bool
-	EnableSet          bool
-	MaxMemory          string
-	User               string
-	Group              string
-	Properties         []string
-	ExecStartPre       []string
-	ExecStartPost      []string
-	ExecStop           string
-	ExecReload         string
-	After              []string
-	Wants              []string
-	Requires           []string
-	OnFailure          []string
-	Schedule           string
-	TimerOnBoot        string
-	TimerInterval      string
-	TimerRandomDelay   string
-	Persistent         bool
-	HealthHTTP         string
-	HealthTCP          string
-	HealthCommand      string
-	HealthInterval     string
-	HealthTimeout      string
-	HealthRetries      int
-	HealthRetryDelay   string
-	HealthStartPeriod  string
-	HealthAction       string
-	Type               string
-	PIDFile            string
-	Timezone           string
-	Instances          int
+	Name                string
+	Command             []string
+	Script              string
+	Args                []string
+	Cwd                 string
+	Description         string
+	Restart             string
+	RestartSec          string
+	StartLimitInterval  string
+	StartLimitBurst     string
+	CronRestart         string
+	Env                 []string
+	EnvFile             string
+	Interpreter         string
+	Mise                bool
+	Enable              bool
+	EnableSet           bool
+	Autostart           *bool
+	WindowsJobCPURate   uint32
+	MacOSResourceLimits launchdResourceLimits
+	MaxMemory           string
+	User                string
+	Group               string
+	Properties          []string
+	ExecStartPre        []string
+	ExecStartPost       []string
+	ExecStop            string
+	ExecReload          string
+	After               []string
+	Wants               []string
+	Requires            []string
+	OnFailure           []string
+	Schedule            string
+	TimerOnBoot         string
+	TimerInterval       string
+	TimerRandomDelay    string
+	Persistent          bool
+	HealthHTTP          string
+	HealthTCP           string
+	HealthCommand       string
+	HealthInterval      string
+	HealthTimeout       string
+	HealthRetries       int
+	HealthRetryDelay    string
+	HealthStartPeriod   string
+	HealthAction        string
+	Type                string
+	PIDFile             string
+	Timezone            string
+	Instances           int
 }
 
 func (service serviceDeclaration) hasSchedule() bool {
 	return service.Schedule != "" || service.TimerOnBoot != "" || service.TimerInterval != ""
+}
+
+func (service serviceDeclaration) enabled() bool {
+	return !service.EnableSet || service.Enable
 }
 
 func validateTimerDeclaration(service serviceDeclaration) error {
@@ -152,7 +159,7 @@ func (a *application) apply(args []string) error {
 			}
 			applyErr = a.schedule(startArgs)
 		} else {
-			applyErr = a.start(startArgs)
+			applyErr = a.startWithActivation(startArgs, service.enabled())
 		}
 		if applyErr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", service.Name, applyErr))
@@ -240,6 +247,7 @@ func (a *application) prepareDeclaration(service serviceDeclaration) (startOptio
 	if err != nil {
 		return options, persistedStartConfig{}, err
 	}
+	options.installOnly = !service.hasSchedule() && !service.enabled()
 	if err := a.prepareRunAsUser(&options); err != nil {
 		return options, persistedStartConfig{}, err
 	}
@@ -253,6 +261,7 @@ func (a *application) prepareDeclaration(service serviceDeclaration) (startOptio
 		}
 	}
 	config := persistedConfigFrom(options)
+	config.InstallOnly = options.installOnly
 	if service.hasSchedule() {
 		if err := validateTimerDeclaration(service); err != nil {
 			return options, config, err
@@ -370,11 +379,8 @@ func (service serviceDeclaration) startArgs(force, system bool) []string {
 	if service.Mise {
 		args = append(args, "--mise")
 	}
-	if service.EnableSet && !service.Enable {
+	if !service.enabled() || service.Autostart != nil && !*service.Autostart {
 		args = append(args, "--no-enable")
-	}
-	if service.EnableSet && service.Enable {
-		args = append(args, "--enable")
 	}
 	for flag, value := range map[string]string{"--health-http": service.HealthHTTP, "--health-tcp": service.HealthTCP, "--health-command": service.HealthCommand, "--health-interval": service.HealthInterval, "--health-timeout": service.HealthTimeout, "--health-retry-delay": service.HealthRetryDelay, "--health-start-period": service.HealthStartPeriod, "--health-action": service.HealthAction} {
 		if value != "" {
@@ -421,6 +427,7 @@ func parseServiceDeclarationsForPlatform(path, platform string) ([]serviceDeclar
 	var services []serviceDeclaration
 	var current *serviceDeclaration
 	sectionPlatform := ""
+	nativeTable := ""
 	schemaSeen := false
 	scanner := bufio.NewScanner(file)
 	for lineNumber := 1; scanner.Scan(); lineNumber++ {
@@ -432,26 +439,39 @@ func parseServiceDeclarationsForPlatform(path, platform string) ([]serviceDeclar
 			services = append(services, serviceDeclaration{})
 			current = &services[len(services)-1]
 			sectionPlatform = ""
+			nativeTable = ""
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
 			if current == nil {
 				return nil, fmt.Errorf("%s:%d: platform tables must follow a [[services]] entry", path, lineNumber)
 			}
+			if !strings.HasSuffix(line, "]") {
+				return nil, fmt.Errorf("%s:%d: unterminated table %q", path, lineNumber, line)
+			}
 			name := strings.TrimSuffix(strings.TrimPrefix(line, "["), "]")
 			prefix := "services."
 			if strings.HasPrefix(name, "service.") {
 				prefix = "service."
 			}
-			if !strings.HasPrefix(name, prefix) || strings.Contains(strings.TrimPrefix(name, prefix), ".") {
+			if !strings.HasPrefix(name, prefix) {
 				return nil, fmt.Errorf("%s:%d: unknown table %q", path, lineNumber, line)
 			}
-			sectionPlatform = strings.TrimPrefix(name, prefix)
+			sectionPlatform, nativeTable, _ = strings.Cut(strings.TrimPrefix(name, prefix), ".")
 			if sectionPlatform == "darwin" {
 				sectionPlatform = "macos"
 			}
 			if sectionPlatform != "linux" && sectionPlatform != "windows" && sectionPlatform != "macos" {
 				return nil, fmt.Errorf("%s:%d: unknown platform table %q", path, lineNumber, line)
+			}
+			if strings.HasSuffix(name, ".") {
+				return nil, fmt.Errorf("%s:%d: unknown table %q", path, lineNumber, line)
+			}
+			if nativeTable != "" {
+				nativeTable = nativePropertiesTable(sectionPlatform, nativeTable)
+				if nativeTable == "" {
+					return nil, fmt.Errorf("%s:%d: unknown table %q", path, lineNumber, line)
+				}
 			}
 			continue
 		}
@@ -466,6 +486,12 @@ func parseServiceDeclarationsForPlatform(path, platform string) ([]serviceDeclar
 		key, raw, ok := strings.Cut(line, "=")
 		if !ok {
 			return nil, fmt.Errorf("%s:%d: expected key = value", path, lineNumber)
+		}
+		if nativeTable != "" {
+			if err := setNativeDeclarationValue(current, nativeTable, strings.TrimSpace(key), strings.TrimSpace(raw)); err != nil {
+				return nil, fmt.Errorf("%s:%d: %w", path, lineNumber, err)
+			}
+			continue
 		}
 		target := current
 		copyForValidation := *current
@@ -504,6 +530,16 @@ func parseServiceDeclarationsForPlatform(path, platform string) ([]serviceDeclar
 		}
 		if err := validateTimerDeclaration(service); err != nil {
 			return nil, fmt.Errorf("service %q: %w", service.Name, err)
+		}
+		if err := service.MacOSResourceLimits.validate(); err != nil {
+			return nil, fmt.Errorf("service %q: %w", service.Name, err)
+		}
+		if platform != "linux" {
+			services[i].Properties = nil
+		}
+		if service.hasSchedule() && (platform == "windows" && service.WindowsJobCPURate != 0 ||
+			platform == "macos" && !service.MacOSResourceLimits.empty()) {
+			return nil, fmt.Errorf("service %q cannot set native service resource limits on a scheduled task", service.Name)
 		}
 		if services[i].Cwd == "" {
 			services[i].Cwd = filepath.Dir(path)
@@ -638,12 +674,6 @@ func setDeclarationValue(service *serviceDeclaration, key, raw string) error {
 			service.Env = values
 		}
 		return err
-	case "properties":
-		values, err := arrayValue()
-		if err == nil {
-			service.Properties = values
-		}
-		return err
 	case "exec_start_pre":
 		values, err := arrayValue()
 		if err == nil {
@@ -735,6 +765,13 @@ func setDeclarationValue(service *serviceDeclaration, key, raw string) error {
 			return errors.New("enable must be true or false")
 		}
 		service.Enable, service.EnableSet = value, true
+		return nil
+	case "autostart":
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			return errors.New("autostart must be true or false")
+		}
+		service.Autostart = &value
 		return nil
 	default:
 		return fmt.Errorf("unknown service key %q", key)

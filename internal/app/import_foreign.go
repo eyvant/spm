@@ -479,10 +479,6 @@ func adaptToPlatform(service *importedService, goos string) {
 		note("cron_restart %q dropped: supported only on Linux; use spm schedule to restart it instead", service.CronRestart)
 		service.CronRestart = ""
 	}
-	if service.MaxMemory != "" {
-		note("max_memory %s dropped: memory limits are supported only on Linux", service.MaxMemory)
-		service.MaxMemory = ""
-	}
 	if len(service.Properties) > 0 {
 		note("%s dropped: systemd properties are supported only on Linux", strings.Join(service.Properties, ", "))
 		service.Properties = nil
@@ -506,6 +502,10 @@ func applyInstances(service *importedService, instances int, goos string, note f
 		service.CronRestart = ""
 	}
 	service.Instances = instances
+}
+
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // Variables that describe the login session or interactive shell `pm2 start`
 // ran in rather than the application. They differ between sessions, so the
 // "same as the current environment" check alone does not catch them.
@@ -531,10 +531,6 @@ func isSessionVariable(name string) bool {
 	}
 	return false
 }
-
-}
-
-var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // pm2Environment merges env with env_<name>. Runtime state from pm2 also
 // records the whole shell environment pm2 inherited, so pm2's bookkeeping,
@@ -580,12 +576,12 @@ func pm2Environment(app map[string]any, envName string, runtimeState bool, appNa
 		if !envNamePattern.MatchString(name) {
 			continue
 		}
-			if isSessionVariable(name) {
-				session = append(session, name)
-				continue
-			}
 		if runtimeState {
 			if appNames[name] || strings.HasPrefix(name, "PM2_") || strings.HasPrefix(name, "pm_") || name == "NODE_APP_INSTANCE" || name == "unique_id" {
+				continue
+			}
+			if isSessionVariable(name) {
+				session = append(session, name)
 				continue
 			}
 			if current, ok := os.LookupEnv(name); ok && current == value {
@@ -1207,10 +1203,9 @@ func renderImportedServices(kind, source string, services []importedService) str
 		if len(service.Env) > 0 {
 			builder.WriteString("env = " + stringArray(service.Env) + "\n")
 		}
-		if len(service.Properties) > 0 {
-			builder.WriteString("properties = " + stringArray(service.Properties) + "\n")
-		}
-		fmt.Fprintf(&builder, "enable = %t\n\n", service.Enable)
+		fmt.Fprintf(&builder, "enable = %t\n", service.Enable)
+		writeLinuxProperties(&builder, service.Properties)
+		builder.WriteByte('\n')
 	}
 	return builder.String()
 }

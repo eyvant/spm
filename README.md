@@ -569,6 +569,52 @@ dependencies; when spm starts services, Windows and macOS use ordered spm
 orchestration. Their native boot/login managers may activate enabled jobs in
 parallel, so applications should still tolerate concurrent machine startup.
 
+For a service, `enable` defaults to `true` and controls whether `spm apply`
+starts it. With `enable = false`, apply installs or updates the configuration,
+stops any existing instance, and turns off boot/login startup. You can still
+start it manually with `spm start NAME`. Set `autostart = false` on an enabled
+service to start it on apply without starting it at boot or login. For scheduled
+jobs, either setting to `false` leaves the timer inactive.
+If an existing file used `enable = false` to start a service only for the
+current session, change it to `autostart = false`.
+
+Use `[services.<platform>.properties]` for native settings. Put these
+tables after the service's common settings. For example:
+
+```toml
+[[services]]
+name = "worker"
+command = ["node", "worker.js"]
+
+[services.linux.properties]
+CPUQuota = "50%"
+
+[services.windows.properties]
+cpu_rate = 2500
+
+[services.macos.properties.soft_resource_limits]
+NumberOfFiles = 1024
+
+[services.macos.properties.hard_resource_limits]
+NumberOfFiles = 4096
+```
+
+Linux passes quoted property values to systemd. For directives that accept
+multiple assignments, use an array of values under the same key, such as
+`ReadWritePaths = ["/srv/one", "/srv/two"]`.
+
+Windows passes `cpu_rate` directly to the Job Object CPU hard cap. The native
+range is 1–10000, in hundredths of a percent of the CPU capacity available to
+the job. For example, 2500 means 25% on Windows.
+
+On macOS the tables become launchd's `SoftResourceLimits` and
+`HardResourceLimits` dictionaries. They accept native nonnegative integer
+values for `Core`, `CPU`, `Data`, `FileSize`, `MemoryLock`, `NumberOfFiles`,
+`NumberOfProcesses`, `ResidentSetSize`, and `Stack`. `CPU` is cumulative
+CPU time in seconds per process. System launch daemons can affect system-wide
+limits when setting `NumberOfFiles` or `NumberOfProcesses`. These tables
+configure long-running services.
+
 The common UI remains the default. Platform-native details stay available
 through an explicit escape hatch:
 
@@ -642,7 +688,14 @@ spm start --name api \
   -- node server.js
 ```
 
-`--max-memory` is a hard cgroup limit. If the process is OOM-killed, its restart policy determines whether it starts again.
+For services, `--max-memory` and `max_memory` use the same size syntax.
+Linux sets a cgroup hard limit. If the kernel kills the process, its restart
+policy determines whether it starts again. Windows, including Windows Server,
+sets a Job Object limit on total committed memory for the service and its
+descendants. A request that exceeds the limit fails. On macOS, spm samples
+the main process's resident memory every 30 seconds and restarts the service
+if the sample exceeds the threshold. This restart is independent of the
+policy for ordinary process exits.
 
 Apply a security preset:
 
@@ -787,7 +840,14 @@ spm apply spm.toml
   `restart_delay`, `max_restarts`, `max_memory_restart`, and `cron_restart`.
   When it reads live state, it drops the shell environment that pm2 inherited,
   and it imports stopped apps as disabled. pm2's own modules, such as
-  `pm2-logrotate`, are skipped and listed.
+  `pm2-logrotate`, are skipped and listed. Shell session variables pm2
+  inherited (`PWD`, `SSH_*`, `XDG_*`, `TERM`, and so on) are dropped too.
+  pm2 options written after the script's arguments, such as
+  `--max-memory-restart 500M`, reach the script instead of pm2; the import
+  moves them into the matching setting and notes it.
+  `max_memory_restart` becomes `max_memory` on every platform. Linux and
+  Windows apply native memory limits. macOS periodically checks resident
+  memory and restarts the service when it exceeds the threshold.
 - **supervisor** reads every `[program:x]` section and follows `[include]`.
   Without a path it searches where supervisord does, in the same order:
   `../etc/supervisord.conf` and `../supervisord.conf` next to the
@@ -796,12 +856,15 @@ spm apply spm.toml
   the file it chose.
   It maps `command`, `directory`, `environment`, `autostart`, `autorestart`,
   `startretries`, `user`, `numprocs`, `stopsignal`, and `stopwaitsecs`, and
-  expands `%(program_name)s`, `%(here)s`, and `%(ENV_X)s`.
+  expands `%(program_name)s`, `%(here)s`, and `%(ENV_X)s`. Supervisor's
+  `autostart = false` becomes `enable = false`. Supervisor has no native
+  per-program memory or CPU quotas. Limits set outside its config, such as in
+  the supervisord systemd unit, need to be migrated separately.
 
 Settings with no spm equivalent, such as watch mode, cluster load-balancing,
 and log file paths, are listed in `# NOTE:` comments above each service. So are
 settings the current platform does not support, which are dropped: on macOS and
-Windows that includes instances, `cron_restart`, memory limits, and start
+Windows that includes instances, `cron_restart`, and start
 limits. `user` and `group` are kept only with `spm --system import ...`.
 Without `-o`, the declarations are printed to stdout.
 
