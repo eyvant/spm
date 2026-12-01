@@ -98,13 +98,13 @@ func newWindowsBackend(stdout, stderr io.Writer, system bool) (*windowsBackend, 
 			if root == "" {
 				root = filepath.Join(filepath.VolumeName(os.Getenv("SystemRoot"))+`\`, "ProgramData")
 			}
-			root = filepath.Join(root, "spm")
+			root = filepath.Join(root, common.DataDirName(namespace))
 		} else {
 			config, err := os.UserConfigDir()
 			if err != nil {
 				return nil, fmt.Errorf("resolve Windows configuration directory: %w", err)
 			}
-			root = filepath.Join(config, "spm")
+			root = filepath.Join(config, common.DataDirName(namespace))
 		}
 	}
 	root, err := filepath.Abs(root)
@@ -126,7 +126,7 @@ func printPlatformHelp(w io.Writer) bool {
 	fmt.Fprint(w, `spm - a simple, cross-platform manager for native system services
 
 Usage:
-  spm [--system] <command> [options]
+  spm [--system] [--namespace NAME] <command> [options]
 
 Core commands:
   spm start [options] <script|executable>... [-- arguments]
@@ -148,6 +148,9 @@ Core commands:
 Global options:
   --system                    Use Windows services in %ProgramData%\spm.
                               Requires Administrator and appears in services.msc.
+  --namespace NAME            Keep these services apart from other spm
+                              installations' (lowercase letters and digits);
+                              defaults to SPM_NAMESPACE
 
 Start options supported on Windows:
   -n, --name NAME             Service name
@@ -945,6 +948,9 @@ func (b *windowsBackend) registerUserStartup(name, executable string) error {
 		return fmt.Errorf("create Windows Startup directory: %w", err)
 	}
 	arguments := "__windows-launch --root " + windowsQuoteCommand(b.root) + " " + windowsQuoteCommand(name)
+	if namespace != "" {
+		arguments = "--namespace " + namespace + " " + arguments
+	}
 	cmd := windowsExecCommand("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", windowsCreateShortcutScript)
 	cmd.Env = append(os.Environ(), "SPM_SHORTCUT_PATH="+b.startupPath(name), "SPM_SHORTCUT_TARGET="+executable, "SPM_SHORTCUT_ARGS="+arguments, "SPM_SHORTCUT_DESCRIPTION=Start an spm user service at logon")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -1083,7 +1089,7 @@ func windowsStartupDirectory() (string, error) {
 
 func (b *windowsBackend) startupPath(name string) string {
 	directory, _ := windowsStartupDirectory()
-	return filepath.Join(directory, "spm-"+name+".lnk")
+	return filepath.Join(directory, nativePrefix()+name+".lnk")
 }
 
 func windowsQuoteCommand(value string) string {

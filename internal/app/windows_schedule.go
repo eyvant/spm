@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/eyvant/spm/internal/runtime/common"
 	"github.com/eyvant/spm/internal/runtime/scheduler"
 	"golang.org/x/sys/windows"
 )
@@ -38,11 +39,11 @@ func (b *windowsBackend) scheduleTaskName(name, kind string) string {
 	if kind == "boot" {
 		suffix = "-boot"
 	}
-	return "spm-" + name + "-schedule" + suffix
+	return nativePrefix() + name + "-schedule" + suffix
 }
 
 func triggerWindowsScheduledTask(name string) error {
-	command := windowsExecCommand("schtasks.exe", "/Run", "/TN", "spm-"+name+"-schedule")
+	command := windowsExecCommand("schtasks.exe", "/Run", "/TN", nativePrefix()+name+"-schedule")
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
@@ -342,13 +343,13 @@ func (b *windowsBackend) setScheduledEnabled(config windowsServiceConfig, enable
 
 func (b *windowsBackend) scheduleDaemonTaskName() string {
 	if b.system {
-		return "spm-system-scheduler" + b.scheduleDaemonRootSuffix()
+		return nativePrefix() + "system-scheduler" + b.scheduleDaemonRootSuffix()
 	}
 	current, err := user.Current()
 	if err != nil {
-		return "spm-user-scheduler" + b.scheduleDaemonRootSuffix()
+		return nativePrefix() + "user-scheduler" + b.scheduleDaemonRootSuffix()
 	}
-	return "spm-user-scheduler-" + strings.ReplaceAll(current.Uid, "-", "") + b.scheduleDaemonRootSuffix()
+	return nativePrefix() + "user-scheduler-" + strings.ReplaceAll(current.Uid, "-", "") + b.scheduleDaemonRootSuffix()
 }
 
 // scheduleDaemonRootSuffix keeps the scheduler task and logon shortcut of a
@@ -363,7 +364,7 @@ func (b *windowsBackend) scheduleDaemonRootSuffix() string {
 		folder = windows.FOLDERID_ProgramData
 	}
 	base, err := windows.KnownFolderPath(folder, 0)
-	if err == nil && strings.EqualFold(filepath.Clean(b.root), filepath.Join(base, "spm")) {
+	if err == nil && strings.EqualFold(filepath.Clean(b.root), filepath.Join(base, common.DataDirName(namespace))) {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(b.root))))
@@ -376,7 +377,7 @@ func (b *windowsBackend) scheduleDaemonLauncherPath() string {
 
 func (b *windowsBackend) scheduleDaemonStartupPath() string {
 	directory, _ := windowsStartupDirectory()
-	return filepath.Join(directory, "spm-schedule-daemon"+b.scheduleDaemonRootSuffix()+".lnk")
+	return filepath.Join(directory, nativePrefix()+"schedule-daemon"+b.scheduleDaemonRootSuffix()+".lnk")
 }
 
 func (b *windowsBackend) registerUserScheduleDaemonStartup(taskName string) error {
@@ -421,7 +422,11 @@ func (b *windowsBackend) refreshScheduleDaemon() error {
 	if err != nil {
 		return err
 	}
-	if err := writeWindowsHiddenLauncher(b.scheduleDaemonLauncherPath(), executable, []string{"daemon", "--root", b.root}); err != nil {
+	arguments := []string{"daemon", "--root", b.root}
+	if namespace != "" {
+		arguments = append(arguments, "--namespace", namespace)
+	}
+	if err := writeWindowsHiddenLauncher(b.scheduleDaemonLauncherPath(), executable, arguments); err != nil {
 		return err
 	}
 	principal, logonType, err := b.scheduledTaskPrincipal("")

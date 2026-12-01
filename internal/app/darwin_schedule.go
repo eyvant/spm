@@ -32,7 +32,9 @@ func (b *darwinBackend) bootLabel(name string) string {
 	return b.label(name) + ".boot"
 }
 
-func (b *darwinBackend) scheduleDaemonLabel() string { return "com.eyvant.spm.scheduler" }
+func (b *darwinBackend) scheduleDaemonLabel() string {
+	return common.LaunchdLabelPrefix(namespace) + "scheduler"
+}
 
 func (b *darwinBackend) scheduleDaemonPlistPath() string {
 	return filepath.Join(b.plistDir, b.scheduleDaemonLabel()+".plist")
@@ -311,7 +313,7 @@ func (b *darwinBackend) refreshScheduleDaemon() error {
 	if err != nil {
 		return err
 	}
-	data := renderDarwinScheduleDaemonPlist(b.scheduleDaemonLabel(), executable, b.root, b.domain())
+	data := renderDarwinScheduleDaemonPlist(b.scheduleDaemonLabel(), executable, b.root, b.domain(), namespace)
 	if err := writeFileAtomic(b.serviceScheduleDaemonPlistPath(), []byte(data), 0o644); err != nil {
 		return err
 	}
@@ -396,12 +398,16 @@ func (b *darwinBackend) loadedScheduleTarget(target string) bool {
 
 // renderDarwinScheduleDaemonPlist describes the scheduler daemon, which
 // writes scheduler.log in root itself.
-func renderDarwinScheduleDaemonPlist(label, executable, root, domain string) string {
+func renderDarwinScheduleDaemonPlist(label, executable, root, domain, namespace string) string {
 	var builder strings.Builder
 	builder.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n")
 	darwinPlistKeyString(&builder, "Label", label)
 	builder.WriteString("  <key>ProgramArguments</key>\n  <array>\n")
-	for _, value := range []string{executable, "daemon", "--root", root, "--domain", domain} {
+	arguments := []string{executable, "daemon", "--root", root, "--domain", domain}
+	if namespace != "" {
+		arguments = append(arguments, "--namespace", namespace)
+	}
+	for _, value := range arguments {
 		fmt.Fprintf(&builder, "    <string>%s</string>\n", darwinXMLEscape(value))
 	}
 	builder.WriteString("  </array>\n")

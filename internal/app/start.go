@@ -2225,7 +2225,7 @@ func renderUnit(options startOptions, system bool) (string, error) {
 	for _, property := range options.properties {
 		builder.WriteString(property + "\n")
 	}
-	identifier := "spm-" + options.name
+	identifier := nativePrefix() + options.name
 	if options.instances > 0 {
 		identifier += "@%i"
 	}

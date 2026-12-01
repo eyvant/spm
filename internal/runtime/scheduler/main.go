@@ -14,11 +14,11 @@ import (
 // Main is the spm-scheduler entry point:
 //
 //	spm-scheduler version
-//	spm-scheduler daemon --root ROOT [--domain DOMAIN]
+//	spm-scheduler daemon --root ROOT [--domain DOMAIN] [--namespace NAMESPACE]
 //	spm-scheduler run --config FILE --state-dir DIR [--log FILE] [--events FILE] [--activation KIND] [--force]
 func Main(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: spm-scheduler version | daemon --root ROOT [--domain DOMAIN] | run --config FILE --state-dir DIR")
+		return errors.New("usage: spm-scheduler version | daemon --root ROOT [--domain DOMAIN] [--namespace NAMESPACE] | run --config FILE --state-dir DIR")
 	}
 	switch args[0] {
 	case "version", "--version":
@@ -27,11 +27,12 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	case "run":
 		return Run(args[1:], stdout, stderr)
 	case "daemon":
-		root, domain, err := parseDaemonArgs(args[1:])
+		options, err := parseDaemonArgs(args[1:])
 		if err != nil {
 			return err
 		}
-		trigger, err := platformTrigger(domain)
+		root := options.root
+		trigger, err := platformTrigger(options.domain, options.namespace)
 		if err != nil {
 			return err
 		}
@@ -48,23 +49,38 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
-func parseDaemonArgs(args []string) (string, string, error) {
-	root, domain := "", ""
+// daemonOptions are the scheduler daemon's options. The namespace names the
+// jobs it starts (see common.ValidateNamespace); the default namespace's
+// daemons, registered before namespaces existed, pass none.
+type daemonOptions struct {
+	root      string
+	domain    string
+	namespace string
+}
+
+func parseDaemonArgs(args []string) (daemonOptions, error) {
+	var options daemonOptions
 	for index := 0; index < len(args); index += 2 {
 		if index+1 >= len(args) {
-			return "", "", fmt.Errorf("%s requires a value", args[index])
+			return options, fmt.Errorf("%s requires a value", args[index])
 		}
 		switch args[index] {
 		case "--root":
-			root = args[index+1]
+			options.root = args[index+1]
 		case "--domain":
-			domain = args[index+1]
+			options.domain = args[index+1]
+		case "--namespace":
+			options.namespace = args[index+1]
 		default:
-			return "", "", fmt.Errorf("unknown scheduler daemon option %q", args[index])
+			return options, fmt.Errorf("unknown scheduler daemon option %q", args[index])
 		}
 	}
-	if !filepath.IsAbs(root) {
-		return "", "", errors.New("scheduler daemon requires an absolute --root")
+	if !filepath.IsAbs(options.root) {
+		return options, errors.New("scheduler daemon requires an absolute --root")
 	}
-	return filepath.Clean(root), domain, nil
+	if err := common.ValidateNamespace(options.namespace); err != nil {
+		return options, err
+	}
+	options.root = filepath.Clean(options.root)
+	return options, nil
 }

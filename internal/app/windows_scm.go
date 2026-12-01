@@ -25,7 +25,11 @@ var windowsExecCommand = exec.Command
 
 func windowsIsElevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
-func (b *windowsBackend) scmName(name string) string { return supervisor.SCMName(name) }
+// scmName is the Service Control Manager name of a system service. The
+// supervisor hosts one service per process (SERVICE_WIN32_OWN_PROCESS), for
+// which the SCM ignores the name the process passes it, so the supervisor
+// needs no namespace.
+func (b *windowsBackend) scmName(name string) string { return nativePrefix() + name }
 
 func runWindowsSCMService(b *windowsBackend, name string) error {
 	return supervisor.RunService(b.layout(), name)
@@ -309,7 +313,7 @@ func (b *windowsBackend) stopLegacySystemTask(name string) error {
 }
 
 func (b *windowsBackend) removeLegacySystemTask(name string) error {
-	taskName := "spm-system-" + name
+	taskName := nativePrefix() + "system-" + name
 	query := windowsExecCommand("schtasks.exe", "/Query", "/TN", taskName)
 	query.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := query.Run(); err != nil {

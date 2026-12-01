@@ -250,6 +250,34 @@ spm startup
 
 spm detects whether user lingering is already enabled and only prints a reminder when action is needed.
 
+### Namespaces
+
+An application that ships its own spm to run its daemon can keep that daemon
+apart from the spm its user installed. `--namespace NAME`, or the
+`SPM_NAMESPACE` environment variable, selects a namespace of 1 to 32
+lowercase letters and digits, starting with a letter:
+
+```bash
+spm --namespace myapp start --name agent ./agent
+spm --namespace myapp list
+spm --namespace myapp logs agent
+```
+
+Each namespace keeps its own services. Two namespaces may both have a service
+called `agent`, and `list`, `all`, `delete all`, and runtime upgrades see only
+their own. A namespace stores its records in `spm_NAME` instead of `spm`
+(`~/.config/spm_NAME`, `%APPDATA%\spm_NAME`,
+`~/Library/Application Support/spm_NAME`, and the system equivalents), and
+its native names start with `spm_NAME-` instead of `spm-`: systemd units,
+Windows logon shortcuts, scheduled tasks, and Service Control Manager
+services. Its launchd labels start with `com.eyvant.spm_NAME.`. Without a
+namespace spm keeps the names it has always used.
+
+The application should run its own copy of spm and the `spm-supervisor` and
+`spm-scheduler` runtimes beside it, from a directory that is not on `PATH`,
+so a runtime upgrade of either installation never moves the other's
+services.
+
 ## Common examples
 
 ### Node.js

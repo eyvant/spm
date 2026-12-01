@@ -73,7 +73,7 @@ func runDarwin(args []string, stdout, stderr io.Writer, system bool) error {
 		log, closeLog := scheduler.OpenDaemonLog(root, stderr)
 		defer closeLog()
 		return scheduler.RunDaemon(context.Background(), root, func(name string) error {
-			command := darwinExecCommand("launchctl", "kickstart", domain+"/com.eyvant.spm."+name)
+			command := darwinExecCommand("launchctl", "kickstart", domain+"/"+common.LaunchdLabelPrefix(namespace)+name)
 			if output, err := command.CombinedOutput(); err != nil {
 				return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
 			}
@@ -93,7 +93,7 @@ func runDarwin(args []string, stdout, stderr io.Writer, system bool) error {
 func newDarwinBackend(stdout, stderr io.Writer, system bool) (*darwinBackend, error) {
 	uid := os.Getuid()
 	if system {
-		return &darwinBackend{stdout: stdout, stderr: stderr, root: "/Library/Application Support/spm", plistDir: "/Library/LaunchDaemons", system: true, uid: uid}, nil
+		return &darwinBackend{stdout: stdout, stderr: stderr, root: filepath.Join("/Library/Application Support", common.DataDirName(namespace)), plistDir: "/Library/LaunchDaemons", system: true, uid: uid}, nil
 	}
 	config, err := os.UserConfigDir()
 	if err != nil {
@@ -103,7 +103,7 @@ func newDarwinBackend(stdout, stderr io.Writer, system bool) (*darwinBackend, er
 	if err != nil {
 		return nil, fmt.Errorf("resolve macOS home directory: %w", err)
 	}
-	return &darwinBackend{stdout: stdout, stderr: stderr, root: filepath.Join(config, "spm"), plistDir: filepath.Join(home, "Library", "LaunchAgents"), uid: uid}, nil
+	return &darwinBackend{stdout: stdout, stderr: stderr, root: filepath.Join(config, common.DataDirName(namespace)), plistDir: filepath.Join(home, "Library", "LaunchAgents"), uid: uid}, nil
 }
 
 func platformCompletionApplication(stdout io.Writer, system bool) (*application, bool) {
@@ -118,7 +118,7 @@ func printPlatformHelp(w io.Writer) bool {
 	fmt.Fprint(w, `spm - a simple, cross-platform manager for native system services
 
 Usage:
-  spm [--system] <command> [options]
+  spm [--system] [--namespace NAME] <command> [options]
 
 Core commands:
   spm start [options] <script|executable>... [-- arguments]
@@ -137,6 +137,9 @@ Core commands:
 
 Global options:
   --system                    Install a LaunchDaemon; requires root.
+  --namespace NAME            Keep these services apart from other spm
+                              installations' (lowercase letters and digits);
+                              defaults to SPM_NAMESPACE
 
 User services are LaunchAgents in ~/Library/LaunchAgents. System services are
 LaunchDaemons in /Library/LaunchDaemons. Both use the same spm lifecycle UI.
@@ -247,7 +250,7 @@ func (b *darwinBackend) eventLogPath(name string) string {
 }
 func (b *darwinBackend) schedulerLogPath() string  { return scheduler.DaemonLogPath(b.root) }
 func (b *darwinBackend) layout() supervisor.Layout { return supervisor.Layout{Root: b.root} }
-func (b *darwinBackend) label(name string) string  { return "com.eyvant.spm." + name }
+func (b *darwinBackend) label(name string) string  { return common.LaunchdLabelPrefix(namespace) + name }
 func (b *darwinBackend) plistPath(name string) string {
 	return filepath.Join(b.plistDir, b.label(name)+".plist")
 }

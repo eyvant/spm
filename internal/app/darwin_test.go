@@ -178,7 +178,7 @@ func TestRenderDarwinDaemonExecutorHasNoPollingInterval(t *testing.T) {
 }
 
 func TestRenderDarwinScheduleDaemon(t *testing.T) {
-	plist := renderDarwinScheduleDaemonPlist("com.eyvant.spm.scheduler", "/usr/local/bin/spm", "/tmp/spm", "gui/501")
+	plist := renderDarwinScheduleDaemonPlist("com.eyvant.spm.scheduler", "/usr/local/bin/spm", "/tmp/spm", "gui/501", "")
 	for _, want := range []string{"<string>daemon</string>", "<key>RunAtLoad</key>", "<key>KeepAlive</key>", "<string>gui/501</string>", "<key>StandardOutPath</key>\n  <string>/dev/null</string>"} {
 		if !strings.Contains(plist, want) {
 			t.Errorf("scheduler plist does not contain %q:\n%s", want, plist)
@@ -425,5 +425,28 @@ func TestDarwinUpgradeRuntimeRestartsSchedulerDaemon(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "spm scheduler restarted") {
 		t.Fatalf("missing restart report: %q", output.String())
+	}
+}
+
+// A namespace's launchd jobs carry their own label prefix and data directory,
+// and its scheduler daemon starts the namespace's jobs.
+func TestDarwinNamespaceNames(t *testing.T) {
+	useNamespace(t, "eyvant")
+	b, err := newDarwinBackend(io.Discard, io.Discard, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(b.root) != "spm_eyvant" {
+		t.Fatalf("namespace root = %q", b.root)
+	}
+	if b.label("host") != "com.eyvant.spm_eyvant.host" || b.scheduleDaemonLabel() != "com.eyvant.spm_eyvant.scheduler" {
+		t.Fatalf("labels = %q %q", b.label("host"), b.scheduleDaemonLabel())
+	}
+	plist := renderDarwinScheduleDaemonPlist(b.scheduleDaemonLabel(), "/usr/local/bin/spm-scheduler", b.root, "gui/501", namespace)
+	if !strings.Contains(plist, "<string>--namespace</string>\n    <string>eyvant</string>") {
+		t.Fatalf("scheduler plist does not pass the namespace:\n%s", plist)
+	}
+	if plist := renderDarwinScheduleDaemonPlist("com.eyvant.spm.scheduler", "/usr/local/bin/spm-scheduler", "/tmp/spm", "gui/501", ""); strings.Contains(plist, "--namespace") {
+		t.Fatalf("default scheduler plist passes a namespace:\n%s", plist)
 	}
 }

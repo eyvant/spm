@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/eyvant/spm/internal/runtime/common"
 	"github.com/eyvant/spm/internal/runtime/scheduler"
 )
 
@@ -148,11 +149,12 @@ func supportsColor(w io.Writer) bool {
 }
 
 func Run(args []string, stdout, stderr io.Writer) error {
-	var system bool
-	if len(args) > 0 && args[0] == "--system" {
-		system = true
-		args = args[1:]
+	global, args, err := parseGlobalOptions(args)
+	if err != nil {
+		return err
 	}
+	system := global.system
+	namespace = global.namespace
 	if len(args) == 0 {
 		printHelp(stdout)
 		return nil
@@ -227,14 +229,13 @@ func Run(args []string, stdout, stderr io.Writer) error {
 	}
 
 	unitDir := "/etc/systemd/system"
-	configDir := "/etc/spm/services"
+	configDir := filepath.Join("/etc", common.DataDirName(namespace), "services")
 	if !system {
-		var err error
 		unitDir, err = userUnitDir()
 		if err != nil {
 			return err
 		}
-		configDir = filepath.Join(filepath.Dir(filepath.Dir(unitDir)), "spm", "services")
+		configDir = filepath.Join(filepath.Dir(filepath.Dir(unitDir)), common.DataDirName(namespace), "services")
 	} else if currentUser, err := user.Current(); err != nil {
 		return fmt.Errorf("resolve current user: %w", err)
 	} else if currentUser.Uid != "0" {
@@ -357,7 +358,7 @@ func printGenericHelp(w io.Writer) {
 	fmt.Fprint(w, `spm - a simple, cross-platform manager for native system services
 
 Usage:
-  spm [--system] <command> [options]
+  spm [--system] [--namespace NAME] <command> [options]
 
 Common commands:
   spm start [options] <script|executable>... [-- arguments]
@@ -395,6 +396,9 @@ Common commands:
 Global options:
   --system                    Manage system services in /etc/systemd/system;
                               requires root
+  --namespace NAME            Keep these services apart from other spm
+                              installations' (lowercase letters and digits);
+                              defaults to SPM_NAMESPACE
 
 Start options:
   -n, --name NAME             Service name
@@ -751,15 +755,15 @@ func validateName(name string) error {
 }
 
 func unitName(name string) string {
-	return "spm-" + name + ".service"
+	return nativePrefix() + name + ".service"
 }
 
 func templateUnitName(name string) string {
-	return "spm-" + name + "@.service"
+	return nativePrefix() + name + "@.service"
 }
 
 func instanceUnitName(name string, index int) string {
-	return "spm-" + name + "@" + strconv.Itoa(index) + ".service"
+	return nativePrefix() + name + "@" + strconv.Itoa(index) + ".service"
 }
 
 func (a *application) templatePath(name string) string {
@@ -801,7 +805,7 @@ func (a *application) serviceUnits(name string) []string {
 
 // unitLabel maps spm-api.service to api and spm-api@1.service to api@1.
 func unitLabel(unit string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(unit, "spm-"), ".service")
+	return strings.TrimSuffix(strings.TrimPrefix(unit, nativePrefix()), ".service")
 }
 
 func (a *application) savedRestartPolicy(name string) string {
@@ -812,11 +816,11 @@ func (a *application) savedRestartPolicy(name string) string {
 }
 
 func cronRestartServiceName(name string) string {
-	return "spm-" + name + ".cron-restart.service"
+	return nativePrefix() + name + ".cron-restart.service"
 }
 
 func cronRestartTimerName(name string) string {
-	return "spm-" + name + ".cron-restart.timer"
+	return nativePrefix() + name + ".cron-restart.timer"
 }
 
 func (a *application) unitPath(name string) string {
@@ -832,7 +836,7 @@ func (a *application) cronRestartTimerPath(name string) string {
 }
 
 func scheduleTimerName(name string) string {
-	return "spm-" + name + ".timer"
+	return nativePrefix() + name + ".timer"
 }
 
 func (a *application) scheduleTimerPath(name string) string {
@@ -1245,10 +1249,10 @@ func (a *application) readScheduleStates(names []string) map[string]serviceState
 			}
 		}
 		id := values["Id"]
-		if !strings.HasPrefix(id, "spm-") || !strings.HasSuffix(id, ".timer") {
+		if !strings.HasPrefix(id, nativePrefix()) || !strings.HasSuffix(id, ".timer") {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(id, "spm-"), ".timer")
+		name := strings.TrimSuffix(strings.TrimPrefix(id, nativePrefix()), ".timer")
 		activeSince, _ := strconv.ParseUint(values["ActiveEnterTimestampMonotonic"], 10, 64)
 		states[name] = serviceState{active: values["ActiveState"], sub: values["SubState"], enabled: values["UnitFileState"], activeSince: activeSince}
 	}
@@ -1270,10 +1274,10 @@ func (a *application) managedNames() ([]string, error) {
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		filename := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasPrefix(filename, "spm-") || !strings.HasSuffix(filename, ".service") || strings.HasSuffix(filename, ".cron-restart.service") || strings.HasSuffix(filename, ".health.service") || strings.HasSuffix(filename, ".health-recover.service") {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(filename, nativePrefix()) || !strings.HasSuffix(filename, ".service") || strings.HasSuffix(filename, ".cron-restart.service") || strings.HasSuffix(filename, ".health.service") || strings.HasSuffix(filename, ".health-recover.service") {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filename, "spm-"), ".service"), "@")
+		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(filename, nativePrefix()), ".service"), "@")
 		if !seen[name] {
 			seen[name] = true
 			names = append(names, name)
@@ -1309,7 +1313,7 @@ func (a *application) readUnitStates(units []string) map[string]serviceState {
 			}
 		}
 		id := values["Id"]
-		if !strings.HasPrefix(id, "spm-") || !strings.HasSuffix(id, ".service") {
+		if !strings.HasPrefix(id, nativePrefix()) || !strings.HasSuffix(id, ".service") {
 			continue
 		}
 		pid := values["MainPID"]

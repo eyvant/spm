@@ -195,12 +195,12 @@ func (a *application) healthProbeCLI(args []string) error {
 	return runProbe(probe)
 }
 
-func healthServiceName(name string) string  { return "spm-" + name + ".health.service" }
-func healthTimerName(name string) string    { return "spm-" + name + ".health.timer" }
-func healthRecoveryName(name string) string { return "spm-" + name + ".health-recover.service" }
+func healthServiceName(name string) string  { return nativePrefix() + name + ".health.service" }
+func healthTimerName(name string) string    { return nativePrefix() + name + ".health.timer" }
+func healthRecoveryName(name string) string { return nativePrefix() + name + ".health-recover.service" }
 
 func (a *application) healthPath(name, suffix string) string {
-	return filepath.Join(a.unitDir, "spm-"+name+suffix)
+	return filepath.Join(a.unitDir, nativePrefix()+name+suffix)
 }
 
 func (a *application) hasHealth(name string) bool {
@@ -324,10 +324,10 @@ func (a *application) readHealthStates(names []string) map[string]string {
 			}
 		}
 		id := values["Id"]
-		if !strings.HasPrefix(id, "spm-") || !strings.HasSuffix(id, ".health.service") {
+		if !strings.HasPrefix(id, nativePrefix()) || !strings.HasSuffix(id, ".health.service") {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(id, "spm-"), ".health.service")
+		name := strings.TrimSuffix(strings.TrimPrefix(id, nativePrefix()), ".health.service")
 		switch {
 		case values["ActiveState"] == "activating" || values["ActiveState"] == "active":
 			states[name] = "checking"

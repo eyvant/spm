@@ -474,6 +474,9 @@ func runSPMForMCP(system bool, args ...string) (string, error) {
 	if system {
 		args = append([]string{"--system"}, args...)
 	}
+	// Run sets the namespace again, from SPM_NAMESPACE when no option names
+	// it, so the server's own goes with every call, the default included.
+	args = append([]string{"--namespace=" + namespace}, args...)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	err := Run(args, &stdout, &stderr)
