@@ -280,6 +280,9 @@ func (b *windowsBackend) moveByHand(name string) string {
 
 func (b *windowsBackend) spmCommand(command, name string) string {
 	line := "spm"
+	if namespace != "" {
+		line += " --namespace " + namespace
+	}
 	if b.system {
 		line += " --system"
 	}

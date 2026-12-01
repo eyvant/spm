@@ -55,7 +55,7 @@ func parseUpgradeComponents(args []string) (upgradeComponents, error) {
 // Installers call it after replacing spm-supervisor or spm-scheduler, naming
 // the runtimes whose version changed:
 //
-//	spm [--system] __upgrade-runtime [--supervisor] [--scheduler] [--allow-restart] [--report FILE]
+//	spm [--system] [--namespace NAME] __upgrade-runtime [--supervisor] [--scheduler] [--allow-restart] [--report FILE]
 //
 // With neither component named, both are refreshed. Upgrading only the spm
 // CLI needs no call at all: no background process runs the CLI.
@@ -68,7 +68,7 @@ func runUpgradeRuntime(args []string, stdout, stderr io.Writer, system bool) (er
 	for index := 0; index < len(args); index++ {
 		if args[index] == "--report" {
 			if index+1 >= len(args) || args[index+1] == "" {
-				return errors.New("usage: spm [--system] __upgrade-runtime [--supervisor] [--scheduler] [--allow-restart] [--report FILE]")
+				return errors.New("usage: spm [--system] [--namespace NAME] __upgrade-runtime [--supervisor] [--scheduler] [--allow-restart] [--report FILE]")
 			}
 			report = args[index+1]
 			index++

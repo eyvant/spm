@@ -15,7 +15,7 @@ func (a *application) importUnit(args []string) error {
 		return errors.New("import requires UNIT-FILE [--name NAME]")
 	}
 	path := args[0]
-	name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "spm-"), ".service")
+	name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), nativePrefix()), ".service")
 	if len(args) == 3 {
 		if args[1] != "--name" {
 			return fmt.Errorf("unknown import option %q", args[1])

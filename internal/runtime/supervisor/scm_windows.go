@@ -8,7 +8,9 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
-// ServicePrefix prefixes every SCM service name that spm registers.
+// ServicePrefix prefixes the SCM name of a default-namespace service; the
+// SCM ignores the name a one-service process passes it, so a service in any
+// namespace runs under it.
 const ServicePrefix = "spm-"
 
 func SCMName(name string) string { return ServicePrefix + name }
