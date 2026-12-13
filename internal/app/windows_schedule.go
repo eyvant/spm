@@ -408,9 +408,11 @@ func (b *windowsBackend) refreshScheduleDaemon() error {
 	}
 	name := b.scheduleDaemonTaskName()
 	if len(tasks) == 0 {
+		// Delete the task before stopping the daemon: its recovery trigger
+		// could otherwise start another one in between.
 		_ = b.endScheduledTask(name)
-		_ = b.stopScheduleDaemonProcess()
 		_ = b.deleteScheduledTask(name)
+		_ = b.stopScheduleDaemonProcess()
 		_ = os.Remove(b.scheduleDaemonLauncherPath())
 		if !b.system {
 			_ = os.Remove(b.scheduleDaemonStartupPath())
@@ -442,12 +444,89 @@ func (b *windowsBackend) refreshScheduleDaemon() error {
 			return err
 		}
 	}
-	command := windowsExecCommand("schtasks.exe", "/Run", "/TN", name)
+	return b.startScheduleDaemonTask()
+}
+
+func (b *windowsBackend) startScheduleDaemonTask() error {
+	command := windowsExecCommand("schtasks.exe", "/Run", "/TN", b.scheduleDaemonTaskName())
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("start scheduler: %s: %w", strings.TrimSpace(string(output)), err)
 	}
 	return nil
+}
+
+// scheduleDaemonRunning reports whether a live scheduler holds this root's
+// lock. Without permission to look, for example at the system scheduler from
+// a normal terminal, it assumes that one does.
+func (b *windowsBackend) scheduleDaemonRunning() bool {
+	path := b.scheduleDaemonPIDPath()
+	info, err := os.Stat(path)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return false
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(process)
+	return windowsProcessAlive(pid) && windowsScheduleDaemonProcess(process, info.ModTime())
+}
+
+// scheduleDaemonGrace is how long a scheduler that was just started may take
+// to show up before it is reported as missing.
+var scheduleDaemonGrace = 2 * time.Second
+
+// scheduleDaemonMissing reports whether enabled timers wait for a scheduler
+// that is not running.
+func (b *windowsBackend) scheduleDaemonMissing() bool {
+	tasks, err := scheduler.DiscoverTasks(b.root)
+	if err != nil || len(tasks) == 0 {
+		return false
+	}
+	for deadline := time.Now().Add(scheduleDaemonGrace); !b.scheduleDaemonRunning(); time.Sleep(100 * time.Millisecond) {
+		if !time.Now().Before(deadline) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *windowsBackend) warnScheduleDaemonMissing() {
+	if b.scheduleDaemonMissing() {
+		fmt.Fprintln(b.stderr, "warning: the spm scheduler is not running, so scheduled jobs do not run. Windows starts it again within a minute; if this persists, run 'spm restart' with the name of a scheduled job.")
+	}
+}
+
+// ensureScheduleDaemon starts the scheduler when enabled timers need it and it
+// is not running. It registers the scheduler task again if that is gone.
+func (b *windowsBackend) ensureScheduleDaemon() error {
+	tasks, err := scheduler.DiscoverTasks(b.root)
+	if err != nil {
+		return err
+	}
+	if len(tasks) == 0 || b.scheduleDaemonRunning() {
+		return nil
+	}
+	if b.startScheduleDaemonTask() == nil {
+		return nil
+	}
+	return b.refreshScheduleDaemon()
+}
+
+// runScheduledTaskNow runs a job on request. The scheduler is started first:
+// the run itself lasts as long as the job does.
+func (b *windowsBackend) runScheduledTaskNow(name string) error {
+	ensureErr := b.ensureScheduleDaemon()
+	return errors.Join(b.runScheduledTask(name, true), ensureErr)
 }
 
 func writeWindowsHiddenLauncher(path, executable string, arguments []string) error {
@@ -461,10 +540,17 @@ func writeWindowsHiddenLauncher(path, executable string, arguments []string) err
 	return writeFileAtomic(path, []byte(script), 0o600)
 }
 
+// windowsScheduleDaemonRecovery starts the scheduler again when it was killed.
+// Task Scheduler does not treat a non-zero exit code as a failure, so
+// RestartOnFailure never does. MultipleInstancesPolicy makes the trigger a
+// no-op while the scheduler runs. One minute stays within the two minutes that
+// the scheduler looks back for a missed occurrence.
+const windowsScheduleDaemonRecovery = "<TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2000-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>"
+
 func renderWindowsScheduleDaemonTask(launcherPath, principal, logonType string, system bool) string {
-	trigger, runLevel := "", "LeastPrivilege"
+	trigger, runLevel := windowsScheduleDaemonRecovery, "LeastPrivilege"
 	if system {
-		trigger, runLevel = "<BootTrigger><Enabled>true</Enabled></BootTrigger>", "HighestAvailable"
+		trigger, runLevel = "<BootTrigger><Enabled>true</Enabled></BootTrigger>"+trigger, "HighestAvailable"
 	}
 	logonTypeXML := ""
 	if logonType != "" {

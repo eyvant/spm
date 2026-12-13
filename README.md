@@ -477,6 +477,11 @@ sleeps until the nearest occurrence and asks Task Scheduler or launchd to run
 the task under its declared account. Linux continues to use native systemd
 timers. Five-field expressions remain compatible and run at second zero.
 
+If the scheduler process is killed, Task Scheduler starts it again within a
+minute on Windows, and launchd does so on macOS. On Windows, `spm list` and
+`spm doctor` report a scheduler that is not running, and `spm run` or
+`spm restart` on a scheduled job starts it.
+
 For example, this six-field expression runs every day at `04:00:30`:
 
 ```bash

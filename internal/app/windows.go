@@ -640,7 +640,7 @@ func (b *windowsBackend) startManagedStack(name string, stack map[string]bool) e
 		return err
 	}
 	if config.Mode == "schedule" {
-		return b.runScheduledTask(name, true)
+		return b.runScheduledTaskNow(name)
 	}
 	for _, dependency := range config.Requires {
 		if !b.exists(dependency) {
@@ -829,7 +829,7 @@ func (b *windowsBackend) controlMany(action string, selectors []string) error {
 			case "stop":
 				err = b.stop(name)
 			case "restart":
-				err = b.runScheduledTask(name, true)
+				err = b.runScheduledTaskNow(name)
 			case "enable":
 				err = b.setScheduledEnabled(config, true)
 			case "disable":
@@ -1134,7 +1134,11 @@ func (b *windowsBackend) list(options listOptions) error {
 		rows = append(rows, row)
 	}
 	a := &application{stdout: b.stdout}
-	return a.printListRows(rows, options.json)
+	if err := a.printListRows(rows, options.json); err != nil {
+		return err
+	}
+	b.warnScheduleDaemonMissing()
+	return nil
 }
 
 func (b *windowsBackend) status(name string) error {
@@ -1167,7 +1171,13 @@ func (b *windowsBackend) status(name string) error {
 		for _, row := range rows {
 			fmt.Fprintf(w, "%s\t%s\n", row[0], row[1])
 		}
-		return w.Flush()
+		if err := w.Flush(); err != nil {
+			return err
+		}
+		if config.Enabled {
+			b.warnScheduleDaemonMissing()
+		}
+		return nil
 	}
 	if b.system {
 		rows = append(rows, [2]string{"SCM service", b.scmName(name)})
@@ -1295,6 +1305,15 @@ func (b *windowsBackend) doctor() error {
 			check(name, "FAIL", err.Error())
 		} else {
 			check(name, "OK", executable)
+		}
+	}
+	if tasks, err := scheduler.DiscoverTasks(b.root); err != nil {
+		check("scheduler process", "FAIL", err.Error())
+	} else if len(tasks) > 0 {
+		if b.scheduleDaemonMissing() {
+			check("scheduler process", "FAIL", "not running, so scheduled jobs do not run; Windows starts it again within a minute, or run 'spm restart' with the name of a scheduled job")
+		} else {
+			check("scheduler process", "OK", fmt.Sprintf("running for %d scheduled job(s)", len(tasks)))
 		}
 	}
 	if failed {

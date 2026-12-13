@@ -2,7 +2,11 @@
 
 package common
 
-import "golang.org/x/sys/windows"
+import (
+	"time"
+
+	"golang.org/x/sys/windows"
+)
 
 // stillActive is the exit code GetExitCodeProcess reports for a running
 // process (STILL_ACTIVE).
@@ -25,4 +29,17 @@ func ProcessAlive(pid int) bool {
 		return true
 	}
 	return code == stillActive
+}
+
+func processStarted(pid int) (time.Time, bool) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer windows.CloseHandle(handle)
+	var created, exited, kernel, user windows.Filetime
+	if windows.GetProcessTimes(handle, &created, &exited, &kernel, &user) != nil {
+		return time.Time{}, false
+	}
+	return time.Unix(0, created.Nanoseconds()), true
 }

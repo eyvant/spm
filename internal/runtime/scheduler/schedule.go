@@ -709,9 +709,10 @@ func AcquireLock(path string) (bool, error) {
 		} else if !os.IsExist(err) {
 			return false, err
 		}
-		data, _ := os.ReadFile(filepath.Join(path, "pid"))
+		pidPath := filepath.Join(path, "pid")
+		data, _ := os.ReadFile(pidPath)
 		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-		if pid > 0 && common.ProcessAlive(pid) {
+		if info, err := os.Stat(pidPath); err == nil && common.HoldsLock(pid, info.ModTime()) {
 			return false, nil
 		}
 		if err := os.RemoveAll(path); err != nil {

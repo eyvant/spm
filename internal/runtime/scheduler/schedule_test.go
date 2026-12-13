@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -276,6 +277,17 @@ func TestPortableScheduleLockDetectsLiveAndStaleOwners(t *testing.T) {
 	}
 	if locked, err := AcquireLock(live); err != nil || locked {
 		t.Fatalf("live lock = %v, %v", locked, err)
+	}
+	if runtime.GOOS != "linux" {
+		// The owner was killed and its ID now belongs to another process,
+		// here this one, which started after the lock was written.
+		old := time.Now().Add(-24 * time.Hour)
+		if err := os.Chtimes(filepath.Join(live, "pid"), old, old); err != nil {
+			t.Fatal(err)
+		}
+		if locked, err := AcquireLock(live); err != nil || !locked {
+			t.Fatalf("lock with a reused process ID = %v, %v", locked, err)
+		}
 	}
 	stale := filepath.Join(directory, "stale.lock")
 	if err := os.Mkdir(stale, 0o700); err != nil {

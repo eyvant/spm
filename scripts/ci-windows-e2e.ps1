@@ -341,6 +341,27 @@ $accountLine
     Invoke-Spm @('enable', $scheduled) | Out-Null
     if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Disabled') { throw 'Scheduled task was not re-enabled.' }
 
+    Write-Host "==> $Scope scheduler recovers after it is killed"
+    $daemonPidFile = Join-Path $data 'scheduler-state\run.lock\pid'
+    # The lock of a stopped scheduler stays behind until the next one takes it.
+    function Wait-Daemon([int]$Not = 0) {
+        $deadline = (Get-Date).AddSeconds(100)
+        while ((Get-Date) -lt $deadline) {
+            $candidate = try { [int](Get-Content -LiteralPath $daemonPidFile -ErrorAction Stop) } catch { 0 }
+            if ($candidate -gt 0 -and $candidate -ne $Not) {
+                $process = Get-Process -Id $candidate -ErrorAction SilentlyContinue
+                if ($null -ne $process -and $process.ProcessName -eq 'spm-scheduler') { return $candidate }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        throw "No running scheduler holds $daemonPidFile."
+    }
+    $killedDaemon = Wait-Daemon
+    Stop-Process -Id $killedDaemon -Force
+    Wait-Daemon -Not $killedDaemon | Out-Null
+    $doctorText = (Invoke-Spm @('doctor') -Capture) -join "`n"
+    if ($doctorText -notmatch 'OK\s+scheduler process') { throw "doctor does not report the recovered scheduler: $doctorText" }
+
     Write-Host "==> $Scope declarative scheduled task"
     $escapedPowerShell = $powershell.Replace('\', '\\')
     $escapedMarker = $scheduleMarker.Replace('\', '\\').Replace('"', '\"')
