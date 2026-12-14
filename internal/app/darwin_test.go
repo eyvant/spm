@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -355,10 +356,53 @@ func TestDarwinDeclarationPlans(t *testing.T) {
 	}
 }
 
+// launchctl print gives the coalitions' states after the service's own.
+func TestParseLaunchdStateSkipsNestedSections(t *testing.T) {
+	const output = `gui/501/com.eyvant.spm.api = {
+	active count = 1
+	path = /Users/me/Library/LaunchAgents/com.eyvant.spm.api.plist
+	state = %s
+
+	program = /Users/me/.local/bin/spm-supervisor
+	arguments = {
+		/Users/me/.local/bin/spm-supervisor
+		pid = 9
+	}
+
+	runs = 2
+%s	last exit code = 1
+
+	resource coalition = {
+		ID = 488
+		state = active
+		active count = 1
+	}
+
+	jetsam coalition = {
+		ID = 489
+		state = active
+	}
+
+	job state = running
+}
+`
+	for _, test := range []struct {
+		state, pid string
+		want       serviceState
+	}{
+		{"running", "\tpid = 123\n", serviceState{active: "active", sub: "running", pid: "123", restarts: "2", execStatus: "1"}},
+		{"not running", "", serviceState{active: "inactive", sub: "not running", restarts: "2", execStatus: "1"}},
+	} {
+		if got := parseLaunchdState(fmt.Sprintf(output, test.state, test.pid)); got != test.want {
+			t.Errorf("state %q = %+v, want %+v", test.state, got, test.want)
+		}
+	}
+}
+
 func TestDarwinNativeLifecycleWithCommandBoundary(t *testing.T) {
 	original := darwinExecCommand
 	darwinExecCommand = func(string, ...string) *exec.Cmd {
-		return exec.Command("/bin/sh", "-c", "printf 'state = running\\npid = 123\\nruns = 1\\n'")
+		return exec.Command("/bin/sh", "-c", "printf '\\tstate = running\\n\\tpid = 123\\n\\truns = 1\\n'")
 	}
 	t.Cleanup(func() { darwinExecCommand = original })
 	root := t.TempDir()

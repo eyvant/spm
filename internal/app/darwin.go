@@ -666,15 +666,17 @@ func (b *darwinBackend) waitRunning(name string, timeout time.Duration) error {
 	return fmt.Errorf("timed out waiting for %s to run", name)
 }
 
-func (b *darwinBackend) readState(name string) serviceState {
-	output, err := b.launchctl("print", b.target(name))
-	if err != nil {
-		return serviceState{active: "inactive", sub: "unloaded"}
-	}
+// parseLaunchdState reads the service's own fields from launchctl print,
+// which are indented by one tab. Nested sections, such as the coalitions',
+// have a state of their own and are skipped.
+func parseLaunchdState(output string) serviceState {
 	state := serviceState{active: "active", sub: "loaded"}
-	for _, line := range strings.Split(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		key, value, ok := strings.Cut(line, " = ")
+	for _, line := range strings.Split(output, "\n") {
+		field, ok := strings.CutPrefix(line, "\t")
+		if !ok || strings.HasPrefix(field, "\t") {
+			continue
+		}
+		key, value, ok := strings.Cut(strings.TrimSpace(field), " = ")
 		if !ok {
 			continue
 		}
@@ -692,6 +694,15 @@ func (b *darwinBackend) readState(name string) serviceState {
 			state.execStatus = value
 		}
 	}
+	return state
+}
+
+func (b *darwinBackend) readState(name string) serviceState {
+	output, err := b.launchctl("print", b.target(name))
+	if err != nil {
+		return serviceState{active: "inactive", sub: "unloaded"}
+	}
+	state := parseLaunchdState(string(output))
 	// launchd's pid is spm-supervisor's; report the service process it
 	// runs, as recorded by that supervisor.
 	if state.pid != "" {
