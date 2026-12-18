@@ -151,12 +151,14 @@ func (a *application) apply(args []string) error {
 		if service.hasSchedule() {
 			options, err := service.scheduleOptions(a.exists(service.Name), a.system)
 			applyErr = err
+			a.keepSavedLogMode(service, &options.start)
 			if err == nil {
 				applyErr = a.scheduleWithOptions(options)
 			}
 		} else {
 			options, err := service.startOptions(a.exists(service.Name), a.system)
 			applyErr = err
+			a.keepSavedLogMode(service, &options)
 			if err == nil {
 				applyErr = a.startWithOptions(options, service.enabled())
 			}
@@ -247,6 +249,7 @@ func (a *application) prepareDeclaration(service serviceDeclaration) (startOptio
 	if err != nil {
 		return options, persistedStartConfig{}, err
 	}
+	a.keepSavedLogMode(service, &options)
 	options.installOnly = !service.hasSchedule() && !service.enabled()
 	if err := a.prepareRunAsUser(&options); err != nil {
 		return options, persistedStartConfig{}, err
@@ -834,4 +837,17 @@ func stripTOMLComment(line string) string {
 		}
 	}
 	return line
+}
+
+// keepSavedLogMode keeps where an existing service's output goes when its
+// declaration has no log key: services created before --log existed stay on
+// the journal, so upgrading spm and applying the same file changes nothing.
+// New services get the default, and log = "file" moves an old one.
+func (a *application) keepSavedLogMode(service serviceDeclaration, options *startOptions) {
+	if service.Log != "" || !a.exists(service.Name) {
+		return
+	}
+	if saved, err := a.readServiceConfig(service.Name); err == nil {
+		options.logMode = savedLogMode(saved.Log)
+	}
 }

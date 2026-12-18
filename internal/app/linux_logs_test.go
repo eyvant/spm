@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,5 +182,54 @@ func TestDeclarationResetsLogOptions(t *testing.T) {
 	args := strings.Join(serviceDeclaration{Name: "api", Command: []string{"api"}, LogBackups: "3"}.startArgs(true, false), " ")
 	if !strings.Contains(args, "--log file --log-max-size  --log-backups ") || !strings.HasSuffix(strings.SplitN(args, "--log-backups 3", 2)[0], " ") {
 		t.Errorf("start arguments = %s", args)
+	}
+}
+
+// Upgrading spm changes nothing for a declared service created before --log
+// existed: such a service saved no log mode and writes to the journal, and
+// applying the same declaration, without a log key, leaves it alone. A new
+// service in the file gets the default, and log = "file" moves the old one.
+func TestApplyAfterUpgradeKeepsTheJournal(t *testing.T) {
+	directory := localTempDir(t)
+	path := filepath.Join(directory, "spm.toml")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var output strings.Builder
+	a := &application{runner: &fakeRunner{}, stdout: &output, stderr: io.Discard, unitDir: directory, configDir: filepath.Join(directory, "config")}
+	old := "[[services]]\nname = \"api\"\ncommand = [\"go\", \"version\"]\n"
+	// What spm wrote before --log: the journal, and no log in the config.
+	write(old + "log = \"journal\"\n")
+	if err := a.apply([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(a.serviceConfigPath("api"))
+	if err != nil || strings.Contains(string(config), `"log"`) {
+		t.Fatalf("a journal service saved a log mode: %v\n%s", err, config)
+	}
+	write(old + "\n[[services]]\nname = \"web\"\ncommand = [\"go\", \"env\"]\n")
+	output.Reset()
+	if err := a.inspectDeclaration("diff", []string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); !strings.Contains(got, "unchanged\tapi") || !strings.Contains(got, "create\tweb") {
+		t.Fatalf("diff after upgrade = %q", got)
+	}
+	if err := a.apply([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if unit := readTestUnit(t, a, "web"); !strings.Contains(unit, `"systemd" "--log"`) {
+		t.Errorf("a new declared service does not log to files:\n%s", unit)
+	}
+	write(old + "log = \"file\"\n")
+	output.Reset()
+	if err := a.inspectDeclaration("diff", []string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "update\tapi") {
+		t.Fatalf("log = \"file\" does not move the service: %q", output.String())
 	}
 }

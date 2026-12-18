@@ -22,6 +22,10 @@ import (
 // runs every minute while the user is logged on and starts again every
 // enabled user service whose supervisor was killed.
 
+// windowsUserRecoveryTask is false in tests, which must not register tasks
+// in the real Task Scheduler.
+var windowsUserRecoveryTask = true
+
 // windowsUserRecovery is the recovery task's trigger. MultipleInstancesPolicy
 // IgnoreNew keeps one run at a time.
 const windowsUserRecovery = "<TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2000-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>"
@@ -83,7 +87,7 @@ func (b *windowsBackend) enabledUserServices(except string) []string {
 // service exists, and removes it once none is left. except is a service that
 // is about to stop being one.
 func (b *windowsBackend) refreshUserRecovery(except string) error {
-	if b.system {
+	if b.system || !windowsUserRecoveryTask {
 		return nil
 	}
 	name := b.recoveryTaskName()

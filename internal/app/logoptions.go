@@ -25,6 +25,17 @@ func savedLogMode(mode string) string {
 	return mode
 }
 
+// persistedLogMode is how a log mode is saved: the journal, which every
+// service used before --log existed, is saved as no value, so that the
+// config of a service that keeps it stays byte for byte the same across an
+// upgrade, and spm apply does not report it as changed.
+func persistedLogMode(mode string) string {
+	if mode == logModeJournal {
+		return ""
+	}
+	return mode
+}
+
 // validateLog checks --log, --log-max-size and --log-backups. The size and
 // backup count apply only to files: journald keeps what its own settings
 // allow, for all services together.

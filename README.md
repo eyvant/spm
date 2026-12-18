@@ -130,7 +130,9 @@ When a runtime does change:
   fails to start, the previous one takes the service back. Pass
   `-RestartServices` to restart services that cannot be handed over instead.
 
-On macOS, system services and jobs need `sudo`. Linux needs neither runtime.
+On macOS, system services and jobs need `sudo`. Linux needs only
+`spm-supervisor`, and only for services started with `--log file`; replacing
+it restarts nothing, because running services keep the copy they started with.
 Pass `-NoRestart` (Windows) or `--no-restart` (macOS) to keep running processes
 on the previous runtime until you restart them yourself; on macOS this applies
 to the scheduler only, since moving a service to a new supervisor does not

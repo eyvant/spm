@@ -10,6 +10,10 @@ import (
 	"testing"
 )
 
+// Tests start and enable user services; the recovery task they would
+// register would stay in the real Task Scheduler.
+func init() { windowsUserRecoveryTask = false }
+
 func writeUserService(t *testing.T, b *windowsBackend, name string, enabled bool, supervisorPID int) {
 	t.Helper()
 	config := windowsServiceConfig{Version: windowsStateVersion, Name: name, Command: []string{"service.exe"}, Cwd: b.root, Restart: "always", RestartSec: "1s", Enabled: enabled}
@@ -79,7 +83,8 @@ func TestWindowsRecoverUserServices(t *testing.T) {
 // removed once none is left.
 func TestWindowsRefreshUserRecovery(t *testing.T) {
 	original := windowsExecCommand
-	t.Cleanup(func() { windowsExecCommand = original })
+	windowsUserRecoveryTask = true
+	t.Cleanup(func() { windowsExecCommand, windowsUserRecoveryTask = original, false })
 	var calls []string
 	windowsExecCommand = func(name string, args ...string) *exec.Cmd {
 		calls = append(calls, name+" "+strings.Join(args, " "))

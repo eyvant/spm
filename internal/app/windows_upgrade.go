@@ -39,6 +39,11 @@ func (b *windowsBackend) upgradeRuntime(components upgradeComponents) error {
 	if components.scheduler {
 		errs = append(errs, b.upgradeScheduler(names)...)
 	}
+	// An upgrade from before the recovery task existed registers it now,
+	// rather than at the next logon.
+	if err := b.refreshUserRecovery(""); err != nil {
+		errs = append(errs, fmt.Errorf("register service recovery: %w", err))
+	}
 	if !components.supervisor {
 		return errors.Join(errs...)
 	}
