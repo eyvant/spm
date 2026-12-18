@@ -4,6 +4,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -139,15 +140,36 @@ func windowsIsSupervisorProcess(pid int) bool {
 	return base == supervisorRuntime+".exe" || base == "spm.exe"
 }
 
+// restartsAfterKill reports whether a service's restart policy covers its
+// supervisor being killed. To the service that is an abnormal end, as it is
+// on macOS, where launchd's KeepAlive starts a killed supervisor again for
+// always and the on-failure policies, but not for on-success or no.
+func (b *windowsBackend) restartsAfterKill(name string) bool {
+	config, err := b.readConfig(name)
+	return err == nil && windowsShouldRestart(config.Restart, errSupervisorKilled, 1)
+}
+
+var errSupervisorKilled = errors.New("supervisor was killed")
+
+// killedSupervisors lists the enabled user services whose supervisor was
+// killed and whose restart policy asks for them to run again.
+func (b *windowsBackend) killedSupervisors() []string {
+	var killed []string
+	for _, name := range b.enabledUserServices("") {
+		if _, gone := b.supervisorGone(name); gone && b.restartsAfterKill(name) {
+			killed = append(killed, name)
+		}
+	}
+	return killed
+}
+
 // recoverUserServices starts again every enabled user service whose
-// supervisor was killed. It is what the recovery task runs.
+// supervisor was killed, as its restart policy asks. It is what the
+// recovery task runs.
 func (b *windowsBackend) recoverUserServices() error {
 	var failures []string
-	for _, name := range b.enabledUserServices("") {
-		pid, gone := b.supervisorGone(name)
-		if !gone {
-			continue
-		}
+	for _, name := range b.killedSupervisors() {
+		pid, _ := b.supervisorGone(name)
 		events := common.OpenEventLog(b.eventLogPath(name), nil)
 		events.Printf("supervisor %d is gone without stopping the service; starting it again", pid)
 		// Forget the dead supervisor, so a process that got its PID is not
@@ -171,18 +193,12 @@ func (b *windowsBackend) recoverUserServices() error {
 }
 
 // missingSupervisors lists the enabled user services whose supervisor was
-// killed and not yet started again.
+// killed and that the recovery task has yet to start again.
 func (b *windowsBackend) missingSupervisors() []string {
 	if b.system {
 		return nil
 	}
-	var missing []string
-	for _, name := range b.enabledUserServices("") {
-		if _, gone := b.supervisorGone(name); gone {
-			missing = append(missing, name)
-		}
-	}
-	return missing
+	return b.killedSupervisors()
 }
 
 func (b *windowsBackend) warnMissingSupervisors(names []string) {

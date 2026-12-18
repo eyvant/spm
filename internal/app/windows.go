@@ -1212,7 +1212,7 @@ func (b *windowsBackend) status(name string) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	if _, gone := b.supervisorGone(name); gone && config.Enabled && !b.system {
+	if _, gone := b.supervisorGone(name); gone && config.Enabled && !b.system && b.restartsAfterKill(name) {
 		b.warnMissingSupervisors([]string{name})
 	}
 	return nil

@@ -121,3 +121,34 @@ func TestWindowsRecoveryTaskRunsEveryMinute(t *testing.T) {
 		}
 	}
 }
+
+// A killed supervisor is an abnormal end of the service: it is started again
+// for always and the on-failure policies, not for on-success or no, as
+// launchd's KeepAlive does on macOS.
+func TestWindowsRecoveryFollowsTheRestartPolicy(t *testing.T) {
+	t.Setenv("SPM_RUNTIME_DIR", localTempDir(t))
+	b := &windowsBackend{root: localTempDir(t), stdout: io.Discard, stderr: io.Discard}
+	want := map[string]bool{"always": true, "on-failure": true, "on-abnormal": true, "on-success": false, "no": false}
+	for policy := range want {
+		writeUserService(t, b, policy, true, deadPID(t))
+		config, err := b.readConfig(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.Restart = policy
+		if err := b.writeConfig(config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := strings.Join(b.missingSupervisors(), ",")
+	_ = b.recoverUserServices()
+	for policy, recovered := range want {
+		if strings.Contains(","+missing+",", ","+policy+",") != recovered {
+			t.Errorf("--restart %s: reported missing = %v, want %v (%s)", policy, !recovered, recovered, missing)
+		}
+		log, _ := os.ReadFile(b.eventLogPath(policy))
+		if strings.Contains(string(log), "starting it again") != recovered {
+			t.Errorf("--restart %s: recovered = %v, want %v", policy, !recovered, recovered)
+		}
+	}
+}

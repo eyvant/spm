@@ -436,11 +436,13 @@ Rotation happens while data is written, also during a long-running service or
 scheduled run, because the service writes into a pipe and spm writes the file.
 `spm status NAME` shows both paths of a service.
 
-If a service's `spm-supervisor` is killed, the service is started again and
-`spm.log` records why. On macOS launchd starts a new supervisor, which first
-stops a service process the killed one left running. On Windows, system
-services come back through the Service Control Manager's recovery actions.
-Enabled user services come back within a minute through the
+If a service's `spm-supervisor` is killed, the service ends with it, which
+counts as an abnormal end: with `--restart always` or one of the on-failure
+policies the service is started again and `spm.log` records why, while with
+`--restart on-success` or `no` it stays stopped. On macOS launchd starts a new
+supervisor, which first stops a service process the killed one left running.
+On Windows, system services come back through the Service Control Manager's
+recovery actions. Enabled user services come back within a minute through the
 `spm-user-recovery` scheduled task, which spm registers while an enabled user
 service exists. Until then, `spm list` and `spm status` warn and `spm doctor`
 fails.
