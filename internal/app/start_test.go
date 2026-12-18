@@ -132,7 +132,7 @@ func TestMain(m *testing.M) {
 	// with --log file run spm-supervisor too.
 	{
 		runtimes := filepath.Join(directory, "runtime")
-		build := exec.Command("go", "build", "-o", runtimes+string(os.PathSeparator),
+		build := exec.Command("go", "build", "-buildvcs=false", "-o", runtimes+string(os.PathSeparator),
 			"github.com/eyvant/spm/cmd/spm-supervisor", "github.com/eyvant/spm/cmd/spm-scheduler")
 		if output, err := build.CombinedOutput(); err != nil {
 			panic(fmt.Sprintf("build runtimes: %v\n%s", err, output))
