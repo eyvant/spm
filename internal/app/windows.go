@@ -78,7 +78,17 @@ func runWindows(args []string, stdout, stderr io.Writer, system bool) error {
 			return errors.New("invalid Windows launcher invocation")
 		}
 		b := &windowsBackend{stdout: io.Discard, stderr: io.Discard, root: filepath.Clean(args[2])}
+		// Services enabled before the recovery task existed get it at
+		// their next logon.
+		_ = b.refreshUserRecovery("")
 		return b.startManaged(args[3])
+	}
+	if len(args) > 0 && args[0] == "__windows-recover" {
+		if len(args) != 3 || args[1] != "--root" || !filepath.IsAbs(args[2]) {
+			return errors.New("invalid Windows recovery invocation")
+		}
+		b := &windowsBackend{stdout: io.Discard, stderr: io.Discard, root: filepath.Clean(args[2])}
+		return b.recoverUserServices()
 	}
 	if system && !windowsIsElevated() {
 		return errors.New("system mode requires an Administrator PowerShell terminal")
@@ -931,9 +941,11 @@ func (b *windowsBackend) register(name string) error {
 	}
 	if b.system {
 		return b.installSCMService(name)
-	} else {
-		return b.registerUserStartup(name, executable)
 	}
+	if err := b.registerUserStartup(name, executable); err != nil {
+		return err
+	}
+	return b.refreshUserRecovery("")
 }
 
 func (b *windowsBackend) registerUserStartup(name, executable string) error {
@@ -1064,7 +1076,7 @@ func (b *windowsBackend) unregister(name string) error {
 		if err := os.Remove(b.startupPath(name)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove user logon shortcut: %w", err)
 		}
-		return nil
+		return b.refreshUserRecovery(name)
 	}
 	return b.deleteSCMService(name)
 }
@@ -1137,6 +1149,7 @@ func (b *windowsBackend) list(options listOptions) error {
 	if err := a.printListRows(rows, options.json); err != nil {
 		return err
 	}
+	b.warnMissingSupervisors(b.missingSupervisors())
 	b.warnScheduleDaemonMissing()
 	return nil
 }
@@ -1190,7 +1203,13 @@ func (b *windowsBackend) status(name string) error {
 		}
 		fmt.Fprintf(w, "%s\t%s\n", row[0], value)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if _, gone := b.supervisorGone(name); gone && config.Enabled && !b.system {
+		b.warnMissingSupervisors([]string{name})
+	}
+	return nil
 }
 
 func (b *windowsBackend) logs(args []string) error {
@@ -1305,6 +1324,17 @@ func (b *windowsBackend) doctor() error {
 			check(name, "FAIL", err.Error())
 		} else {
 			check(name, "OK", executable)
+		}
+	}
+	if !b.system {
+		if enabled := b.enabledUserServices(""); len(enabled) > 0 {
+			if !b.recoveryTaskExists() {
+				check("service recovery", "FAIL", "task "+b.recoveryTaskName()+" is missing, so a service whose supervisor is killed stays down until the next logon; run 'spm enable' with the name of a service to register it")
+			} else if missing := b.missingSupervisors(); len(missing) > 0 {
+				check("service recovery", "FAIL", "supervisor not running for "+strings.Join(missing, ", ")+"; Windows starts it again within a minute, or run 'spm restart' with its name")
+			} else {
+				check("service recovery", "OK", fmt.Sprintf("task %s watches %d enabled service(s)", b.recoveryTaskName(), len(enabled)))
+			}
 		}
 	}
 	if tasks, err := scheduler.DiscoverTasks(b.root); err != nil {

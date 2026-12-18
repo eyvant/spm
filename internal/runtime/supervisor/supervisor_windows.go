@@ -38,6 +38,12 @@ func Supervise(l Layout, name string) error {
 	if err != nil {
 		return err
 	}
+	release, err := acquireSupervisorLock(l, name)
+	if err != nil {
+		events.Printf("supervisor %d did not start: %v", os.Getpid(), err)
+		return fmt.Errorf("service %s: %w", name, err)
+	}
+	defer release()
 	previous := l.ReadState(name)
 	if previous.SupervisorPID > 0 && previous.SupervisorPID != os.Getpid() {
 		return fmt.Errorf("service %s is already supervised by process %d", name, previous.SupervisorPID)
