@@ -122,8 +122,13 @@ jobs:
           go build -buildvcs=false -trimpath \
             -ldflags="-s -w -X github.com/eyvant/spm/internal/app.version=${version} -X github.com/eyvant/spm/internal/app.commit=${GITHUB_SHA}" \
             -o build/spm ./cmd/spm
+          # Units of services started with --log file run spm-supervisor,
+          # which keeps their output in rotating logs. Built without the
+          # version so that an unchanged runtime is byte for byte the same
+          # and install.sh leaves it alone.
+          go build -buildvcs=false -trimpath -ldflags="-s -w" -o build/spm-supervisor ./cmd/spm-supervisor
           cp LICENSE build/LICENSE
-          tar -C build -czf "$archive" spm LICENSE
+          tar -C build -czf "$archive" spm spm-supervisor LICENSE
 
       - name: Upload archive
         uses: actions/upload-artifact@v7

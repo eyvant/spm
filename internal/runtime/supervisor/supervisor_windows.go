@@ -48,7 +48,8 @@ func Supervise(l Layout, name string) error {
 	if previous.SupervisorPID > 0 && previous.SupervisorPID != os.Getpid() {
 		return fmt.Errorf("service %s is already supervised by process %d", name, previous.SupervisorPID)
 	}
-	output, err := common.OpenRotatingLog(l.LogPath(name), common.DefaultLogMaxBytes, common.DefaultLogBackups)
+	maxBytes, backups := common.LogLimits(config.LogMaxBytes, config.LogBackups)
+	output, err := common.OpenRotatingLog(l.LogPath(name), maxBytes, backups)
 	if err != nil {
 		events.Printf("supervisor %d cannot open %s: %v", os.Getpid(), l.LogPath(name), err)
 		return err

@@ -93,6 +93,7 @@ func (b *darwinBackend) scheduleWithOptions(options scheduleOptions) error {
 		Mode: "schedule", Schedule: options.expression, Timezone: timezone, TimerOnBoot: options.onBoot,
 		TimerInterval: options.interval, TimerRandomDelay: options.randomDelay, Persistent: options.persistent,
 	}
+	config.LogMaxBytes, config.LogBackups = options.start.supervisorLog()
 	if err := b.writeConfig(config); err != nil {
 		return err
 	}
@@ -102,6 +103,7 @@ func (b *darwinBackend) scheduleWithOptions(options scheduleOptions) error {
 		TimerOnBoot: config.TimerOnBoot, TimerInterval: config.TimerInterval, TimerRandomDelay: config.TimerRandomDelay,
 		Persistent: config.Persistent, CreatedAt: time.Now().UTC(),
 	}
+	record.LogMaxBytes, record.LogBackups = config.LogMaxBytes, config.LogBackups
 	if err := scheduler.PrepareUpdate(b.scheduleRecordPath(name), b.scheduleStateDir(name), &record); err != nil {
 		return err
 	}

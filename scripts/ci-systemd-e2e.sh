@@ -99,7 +99,7 @@ test "$(systemctl is-enabled spm-$SERVICE.service)" = enabled
 test "$(systemctl show spm-$SERVICE.service --property=User --value)" = nobody
 test "$(systemctl show spm-$SERVICE.service --property=Group --value)" = nogroup
 "$SPM" --system show "$SERVICE" | grep -F "$SERVICE"
-"$SPM" --system logs --lines 20 --output cat --grep SPM_CI_READY "$SERVICE" | grep -F SPM_CI_READY
+"$SPM" --system logs --lines 20 --grep SPM_CI_READY "$SERVICE" | grep -F SPM_CI_READY
 
 "$SPM" --system set "$SERVICE" --cron-restart "*/30 * * * *"
 test "$(systemctl is-active spm-$SERVICE.cron-restart.timer)" = active

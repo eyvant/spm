@@ -128,8 +128,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	// Registrations point at spm-supervisor and spm-scheduler, which live
-	// next to spm when installed; build them for the tests.
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+	// next to spm when installed; build them for the tests. Linux units
+	// with --log file run spm-supervisor too.
+	{
 		runtimes := filepath.Join(directory, "runtime")
 		build := exec.Command("go", "build", "-o", runtimes+string(os.PathSeparator),
 			"github.com/eyvant/spm/cmd/spm-supervisor", "github.com/eyvant/spm/cmd/spm-scheduler")
@@ -137,6 +138,14 @@ func TestMain(m *testing.M) {
 			panic(fmt.Sprintf("build runtimes: %v\n%s", err, output))
 		}
 		_ = os.Setenv("SPM_RUNTIME_DIR", runtimes)
+	}
+	// Log files of Linux user services stay out of the real home.
+	logRoot := filepath.Join(directory, "logs")
+	linuxLogRoot = func(system bool) (string, error) {
+		if system {
+			return filepath.Join(logRoot, "system"), nil
+		}
+		return filepath.Join(logRoot, "user"), nil
 	}
 	oldPath := os.Getenv("PATH")
 	_ = os.Setenv("PATH", directory+string(os.PathListSeparator)+oldPath)
@@ -535,7 +544,7 @@ func TestRenderUnitEscapesSystemdExpansion(t *testing.T) {
 	options.env = []string{"TOKEN=a$b%"}
 	options.envFile = "/srv/app with spaces/config%prod.env"
 
-	unit, err := renderUnit(options, false)
+	unit, err := renderUnit(withJournal(options), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,7 +946,7 @@ func TestRenderUnitSupportsLimitsAndSafeProperties(t *testing.T) {
 	options.startLimitBurst = "20"
 	options.maxMemory = "512M"
 	options.properties = []string{"Nice=5"}
-	unit, err := renderUnit(options, false)
+	unit, err := renderUnit(withJournal(options), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -960,7 +969,7 @@ func TestRenderSystemUnitUsesMultiUserTarget(t *testing.T) {
 	options.cwd = "/srv/api"
 	options.command = []string{"/srv/api/server"}
 	options.runAsUser = "www-data"
-	unit, err := renderUnit(options, true)
+	unit, err := renderUnit(withJournal(options), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1192,7 +1201,7 @@ func TestStartConveniencePropertiesAndDependencies(t *testing.T) {
 	if err := options.prepare(); err != nil {
 		t.Fatal(err)
 	}
-	unit, err := renderUnit(options, false)
+	unit, err := renderUnit(withJournal(options), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1217,7 +1226,7 @@ func TestStartStructuredLifecycleOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	options.name, options.cwd = "api", t.TempDir()
-	unit, err := renderUnit(options, true)
+	unit, err := renderUnit(withJournal(options), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1336,4 +1345,11 @@ func callsString(calls []recordedCall) string {
 		values = append(values, strings.Join(append([]string{call.name}, call.args...), " "))
 	}
 	return strings.Join(values, "\n")
+}
+
+// withJournal renders a unit as a service started with --log journal does,
+// for tests about other parts of the unit.
+func withJournal(options startOptions) startOptions {
+	options.logMode = logModeJournal
+	return options
 }

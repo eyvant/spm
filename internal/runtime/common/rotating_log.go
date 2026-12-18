@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -14,7 +16,37 @@ import (
 const (
 	DefaultLogMaxBytes = int64(10 * 1024 * 1024)
 	DefaultLogBackups  = 5
+	// MaxLogBackups bounds --log-backups, and how far readers look for
+	// rotated files.
+	MaxLogBackups = 1000
 )
+
+// LogLimits returns the rotation size and backup count a service asked for,
+// or the defaults for what it left unset.
+func LogLimits(maxBytes int64, backups *int) (int64, int) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultLogMaxBytes
+	}
+	count := DefaultLogBackups
+	if backups != nil && *backups >= 0 {
+		count = *backups
+	}
+	return maxBytes, count
+}
+
+// logBackupCount reports how many rotated files (.1, .2, ...) follow path.
+// Readers do not need to know the service's --log-backups: rotation always
+// keeps them numbered without gaps.
+func logBackupCount(path string) int {
+	count := 0
+	for count < MaxLogBackups {
+		if _, err := os.Stat(fmt.Sprintf("%s.%d", path, count+1)); err != nil {
+			break
+		}
+		count++
+	}
+	return count
+}
 
 type RotatingLog struct {
 	mu      sync.Mutex
@@ -111,15 +143,18 @@ func (log *RotatingLog) Close() error {
 }
 
 func rotateLogFiles(path string, backups int) error {
+	// Remove the oldest kept file, and any older ones left from a larger
+	// --log-backups.
+	for index := logBackupCount(path); index >= backups && index > 0; index-- {
+		if err := os.Remove(fmt.Sprintf("%s.%d", path, index)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
 	if backups == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
-	}
-	oldest := fmt.Sprintf("%s.%d", path, backups)
-	if err := os.Remove(oldest); err != nil && !os.IsNotExist(err) {
-		return err
 	}
 	for index := backups - 1; index >= 1; index-- {
 		from := fmt.Sprintf("%s.%d", path, index)
@@ -155,7 +190,7 @@ func CompileLogGrep(pattern string) (*regexp.Regexp, error) {
 
 func PrintRotatedLogTail(w io.Writer, path string, count int, grep *regexp.Regexp) error {
 	var data []byte
-	for index := DefaultLogBackups; index >= 0; index-- {
+	for index := logBackupCount(path); index >= 0; index-- {
 		candidate := path
 		if index > 0 {
 			candidate = fmt.Sprintf("%s.%d", path, index)
@@ -194,7 +229,7 @@ func ReadRotatingLogUpdates(w io.Writer, path string, previous os.FileInfo, offs
 	}
 	rotatedBackup := ""
 	if previous != nil {
-		for index := 1; index <= DefaultLogBackups; index++ {
+		for index := 1; index <= logBackupCount(path); index++ {
 			backup := fmt.Sprintf("%s.%d", path, index)
 			info, statErr := os.Stat(backup)
 			if statErr == nil && sameLogFile(previous, info) {
@@ -241,4 +276,31 @@ func printLogFromOffset(w io.Writer, path string, offset int64, grep *regexp.Reg
 		return offset, err
 	}
 	return file.Seek(0, io.SeekCurrent)
+}
+
+// ParseLogSize parses a --log-max-size value: a number of bytes, optionally
+// followed by K, M, G or T (powers of 1024), with or without a trailing B or
+// iB.
+func ParseLogSize(value string) (int64, error) {
+	digits := 0
+	for digits < len(value) && value[digits] >= '0' && value[digits] <= '9' {
+		digits++
+	}
+	number, err := strconv.ParseInt(value[:digits], 10, 64)
+	if digits == 0 || err != nil || number <= 0 {
+		return 0, fmt.Errorf("invalid log size %q", value)
+	}
+	suffix := strings.TrimSuffix(strings.TrimSuffix(strings.ToUpper(value[digits:]), "B"), "I")
+	shift := 0
+	if suffix != "" {
+		index := strings.Index("KMGT", suffix)
+		if len(suffix) != 1 || index < 0 {
+			return 0, fmt.Errorf("invalid log size %q", value)
+		}
+		shift = (index + 1) * 10
+	}
+	if number > math.MaxInt64>>shift {
+		return 0, fmt.Errorf("invalid log size %q", value)
+	}
+	return number << shift, nil
 }

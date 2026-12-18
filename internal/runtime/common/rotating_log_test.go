@@ -2,9 +2,11 @@ package common
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -231,5 +233,45 @@ func TestPrintRotatedLogTailFiltersWithRegex(t *testing.T) {
 	}
 	if got, want := output.String(), "ERROR one\nwarn two\n"; got != want {
 		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
+
+func TestParseLogSize(t *testing.T) {
+	for value, want := range map[string]int64{"4096": 4096, "512K": 512 << 10, "10M": 10 << 20, "10MB": 10 << 20, "10MiB": 10 << 20, "1g": 1 << 30, "2T": 2 << 40} {
+		if got, err := ParseLogSize(value); err != nil || got != want {
+			t.Errorf("ParseLogSize(%q) = %d, %v; want %d", value, got, err, want)
+		}
+	}
+	for _, value := range []string{"", "M", "0", "-1K", "10X", "10KM", "1.5M", "9999999999999999999T"} {
+		if _, err := ParseLogSize(value); err == nil {
+			t.Errorf("ParseLogSize(%q) succeeded", value)
+		}
+	}
+}
+
+// Lowering --log-backups removes the backups beyond the new count at the
+// next rotation, and readers still find every kept file.
+func TestRotationDropsBackupsBeyondTheLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.log")
+	for index := 1; index <= 4; index++ {
+		if err := os.WriteFile(fmt.Sprintf("%s.%d", path, index), []byte(fmt.Sprintf("backup %d\n", index)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("current\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotateLogFiles(path, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := logBackupCount(path); got != 2 {
+		t.Fatalf("%d backups kept, want 2", got)
+	}
+	var output strings.Builder
+	if err := PrintRotatedLogTail(&output, path, -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "backup 1\ncurrent\n" {
+		t.Errorf("tail = %q", output.String())
 	}
 }

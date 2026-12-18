@@ -23,7 +23,7 @@ var startCompletionOptions = []string{
 	"--name", "-n", "--cwd", "--interpreter", "--env", "-e", "--env-file", "--restart",
 	"--restart-sec", "--start-limit-interval", "--start-limit-burst", "--cron-restart",
 	"--max-memory", "--max-cpu", "--max-tasks", "--nice", "--open-files", "--stop-signal",
-	"--stop-timeout", "--kill-mode", "--sandbox", "--after", "--wants", "--requires",
+	"--log", "--log-max-size", "--log-backups", "--stop-timeout", "--kill-mode", "--sandbox", "--after", "--wants", "--requires",
 	"--on-failure", "--wait", "--wait-timeout", "--wait-http", "--wait-tcp", "--wait-command",
 	"--health-http", "--health-tcp", "--health-command", "--health-interval", "--health-timeout",
 	"--health-retries", "--health-retry-delay", "--health-start-period", "--health-action",
@@ -39,7 +39,7 @@ var scheduleCompletionOptions = append(append([]string(nil), startCompletionOpti
 
 var configCompletionOptions = []string{
 	"--cwd", "--description", "--restart", "--restart-sec", "--cron-restart", "--schedule",
-	"--timer-on-boot", "--timer-interval", "--timer-randomized-delay", "--max-memory", "--env-file",
+	"--timer-on-boot", "--timer-interval", "--timer-randomized-delay", "--max-memory", "--log", "--log-max-size", "--log-backups", "--env-file",
 	"--user", "--group", "--enable", "--no-enable", "--persistent", "--no-persistent", "--mise",
 	"--no-mise", "--env", "--property", "--exec-start-pre", "--exec-start-post", "--exec-stop",
 	"--exec-reload", "--after", "--wants", "--requires", "--on-failure", "--health-http",
@@ -222,6 +222,8 @@ func completionValueCandidates(args []string, current string) []string {
 		values = []string{"none", "restart", "stop"}
 	case "--sandbox":
 		values = []string{"basic", "strict"}
+	case "--log":
+		values = []string{logModeFile, logModeJournal}
 	case "--kill-mode":
 		values = []string{"control-group", "mixed", "process", "none"}
 	case "--type":

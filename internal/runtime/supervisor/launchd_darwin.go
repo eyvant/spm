@@ -84,7 +84,8 @@ func runLaunchd(l Layout, name, adoptSpec string, sampleInterval time.Duration) 
 		events.Printf("invalid memory limit: %v", err)
 		return err
 	}
-	output, err := common.OpenRotatingLog(l.LogPath(name), common.DefaultLogMaxBytes, common.DefaultLogBackups)
+	maxBytes, backups := common.LogLimits(config.LogMaxBytes, config.LogBackups)
+	output, err := common.OpenRotatingLog(l.LogPath(name), maxBytes, backups)
 	if err != nil {
 		events.Printf("supervisor %d cannot open %s: %v", os.Getpid(), l.LogPath(name), err)
 		return err

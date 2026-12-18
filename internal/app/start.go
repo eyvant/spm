@@ -63,10 +63,20 @@ type startOptions struct {
 	timezone           string
 	instances          int
 	sandbox            string
+	// logMode is where the service's output goes: "file" (rotating files
+	// that spm keeps, the default) or "journal" (Linux only). Services
+	// saved before --log existed have none and keep the journal.
+	logMode    string
+	logMaxSize string
+	logBackups string
+	// supervisorPath and logFile are resolved for a Linux unit with
+	// --log file just before it is rendered (see prepareUnitLog).
+	supervisorPath string
+	logFile        string
 }
 
 func defaultStartOptions() startOptions {
-	return startOptions{restart: "always", restartSec: "3s", enable: true, set: make(map[string]bool)}
+	return startOptions{restart: "always", restartSec: "3s", enable: true, logMode: logModeFile, set: make(map[string]bool)}
 }
 
 func (a *application) prepareRunAsUser(options *startOptions) error {
@@ -256,7 +266,7 @@ func (a *application) installInstances(options startOptions, savedConfig persist
 	var template string
 	if options.instances > 0 {
 		var err error
-		template, err = renderUnit(options, a.system)
+		template, err = a.renderServiceUnit(options)
 		if err != nil {
 			return err
 		}
@@ -378,7 +388,7 @@ func (a *application) installPrepared(options startOptions, savedConfig persiste
 	if replacing && !options.force {
 		return fmt.Errorf("service %q already exists; use --force to replace it", options.name)
 	}
-	unit, err := renderUnit(options, a.system)
+	unit, err := a.renderServiceUnit(options)
 	if err != nil {
 		return err
 	}
@@ -691,7 +701,7 @@ func parseStartOptions(args []string, applicationArgs *[]string, schedule *sched
 			}
 		}
 		switch key {
-		case "-n", "--name", "--cwd", "--interpreter", "-e", "--env", "--env-file", "--restart", "--restart-sec", "--start-limit-interval", "--start-limit-burst", "--cron-restart", "--description", "--max-memory", "--user", "--group", "--property", "--exec-start-pre", "--exec-start-post", "--exec-stop", "--exec-reload", "--max-cpu", "--max-tasks", "--nice", "--open-files", "--stop-signal", "--stop-timeout", "--kill-mode", "--sandbox", "--after", "--wants", "--requires", "--on-failure", "--wait-http", "--wait-tcp", "--wait-command", "--health-http", "--health-tcp", "--health-command", "--health-interval", "--health-timeout", "--health-retries", "--health-retry-delay", "--health-start-period", "--health-action", "--type", "--pid-file", "--timezone", "-i", "--instances", "--restart-max-delay", "--restart-steps":
+		case "-n", "--name", "--cwd", "--interpreter", "-e", "--env", "--env-file", "--restart", "--restart-sec", "--start-limit-interval", "--start-limit-burst", "--cron-restart", "--description", "--max-memory", "--user", "--group", "--property", "--exec-start-pre", "--exec-start-post", "--exec-stop", "--exec-reload", "--max-cpu", "--max-tasks", "--nice", "--open-files", "--stop-signal", "--stop-timeout", "--kill-mode", "--sandbox", "--after", "--wants", "--requires", "--on-failure", "--wait-http", "--wait-tcp", "--wait-command", "--health-http", "--health-tcp", "--health-command", "--health-interval", "--health-timeout", "--health-retries", "--health-retry-delay", "--health-start-period", "--health-action", "--type", "--pid-file", "--timezone", "-i", "--instances", "--restart-max-delay", "--restart-steps", "--log", "--log-max-size", "--log-backups":
 			value := inlineValue
 			if !hasInlineValue {
 				if i+1 >= len(args) {
@@ -725,6 +735,12 @@ func parseStartOptions(args []string, applicationArgs *[]string, schedule *sched
 				options.description = value
 			case "--max-memory":
 				options.maxMemory = value
+			case "--log":
+				options.logMode = value
+			case "--log-max-size":
+				options.logMaxSize = value
+			case "--log-backups":
+				options.logBackups = value
 			case "--user":
 				options.runAsUser = value
 			case "--group":
@@ -981,6 +997,9 @@ type persistedStartConfig struct {
 	Command            []string     `json:"command"`
 	ExplicitCmd        bool         `json:"explicit_command"`
 	MaxMemory          string       `json:"max_memory,omitempty"`
+	Log                string       `json:"log,omitempty"`
+	LogMaxSize         string       `json:"log_max_size,omitempty"`
+	LogBackups         string       `json:"log_backups,omitempty"`
 	User               string       `json:"user,omitempty"`
 	Group              string       `json:"group,omitempty"`
 	Properties         []string     `json:"properties,omitempty"`
@@ -1000,7 +1019,7 @@ type persistedStartConfig struct {
 }
 
 func persistedConfigFrom(options startOptions) persistedStartConfig {
-	return persistedStartConfig{Version: 1, Cwd: options.cwd, Description: options.description, Restart: options.restart, RestartSec: options.restartSec, StartLimitInterval: options.startLimitInterval, StartLimitBurst: options.startLimitBurst, CronRestart: options.cronRestart, Env: append([]string(nil), options.env...), EnvFile: options.envFile, Interpreter: options.interpreter, Mise: options.mise, Enable: options.enable, Command: append([]string(nil), options.command...), ExplicitCmd: options.explicitCmd, MaxMemory: options.maxMemory, User: options.runAsUser, Group: options.runAsGroup, Properties: append([]string(nil), options.properties...), ExecStartPre: append([]string(nil), options.execStartPre...), ExecStartPost: append([]string(nil), options.execStartPost...), ExecStop: options.execStop, ExecReload: options.execReload, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...), OnFailure: append([]string(nil), options.onFailure...), Health: options.health, Type: options.serviceType, PIDFile: options.pidFile, Timezone: options.timezone, Instances: options.instances}
+	return persistedStartConfig{Version: 1, Cwd: options.cwd, Description: options.description, Restart: options.restart, RestartSec: options.restartSec, StartLimitInterval: options.startLimitInterval, StartLimitBurst: options.startLimitBurst, CronRestart: options.cronRestart, Env: append([]string(nil), options.env...), EnvFile: options.envFile, Interpreter: options.interpreter, Mise: options.mise, Enable: options.enable, Command: append([]string(nil), options.command...), ExplicitCmd: options.explicitCmd, MaxMemory: options.maxMemory, Log: options.logMode, LogMaxSize: options.logMaxSize, LogBackups: options.logBackups, User: options.runAsUser, Group: options.runAsGroup, Properties: append([]string(nil), options.properties...), ExecStartPre: append([]string(nil), options.execStartPre...), ExecStartPost: append([]string(nil), options.execStartPost...), ExecStop: options.execStop, ExecReload: options.execReload, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...), OnFailure: append([]string(nil), options.onFailure...), Health: options.health, Type: options.serviceType, PIDFile: options.pidFile, Timezone: options.timezone, Instances: options.instances}
 }
 
 func (a *application) inheritStartOptions(options *startOptions) error {
@@ -1055,6 +1074,15 @@ func (a *application) inheritStartOptions(options *startOptions) error {
 	}
 	if !options.set["--max-memory"] {
 		options.maxMemory = saved.MaxMemory
+	}
+	if !options.set["--log"] {
+		options.logMode = savedLogMode(saved.Log)
+	}
+	if !options.set["--log-max-size"] {
+		options.logMaxSize = saved.LogMaxSize
+	}
+	if !options.set["--log-backups"] {
+		options.logBackups = saved.LogBackups
 	}
 	if !options.set["--user"] {
 		options.runAsUser = saved.User
@@ -1172,7 +1200,7 @@ func optionsFromPersisted(name string, config persistedStartConfig, force bool) 
 		cronRestart: config.CronRestart, env: append([]string(nil), config.Env...), envFile: config.EnvFile,
 		interpreter: config.Interpreter, mise: config.Mise, enable: config.Enable,
 		command: append([]string(nil), config.Command...), explicitCmd: config.ExplicitCmd,
-		maxMemory: config.MaxMemory, runAsUser: config.User, runAsGroup: config.Group, properties: append([]string(nil), config.Properties...), force: force,
+		maxMemory: config.MaxMemory, logMode: savedLogMode(config.Log), logMaxSize: config.LogMaxSize, logBackups: config.LogBackups, runAsUser: config.User, runAsGroup: config.Group, properties: append([]string(nil), config.Properties...), force: force,
 		execStartPre: append([]string(nil), config.ExecStartPre...), execStartPost: append([]string(nil), config.ExecStartPost...), execStop: config.ExecStop, execReload: config.ExecReload,
 		after: append([]string(nil), config.After...), wants: append([]string(nil), config.Wants...), requires: append([]string(nil), config.Requires...), onFailure: append([]string(nil), config.OnFailure...),
 		health:      config.Health,
@@ -1207,6 +1235,9 @@ func (o *startOptions) validatePrepared() error {
 	}
 	if o.maxMemory != "" && !validSystemdSize(o.maxMemory) {
 		return fmt.Errorf("invalid memory limit %q", o.maxMemory)
+	}
+	if err := o.validateLog(); err != nil {
+		return err
 	}
 	if err := validateSystemUser(o.runAsUser); err != nil {
 		return err
@@ -1342,6 +1373,9 @@ func (o *startOptions) prepare() error {
 	}
 	if o.maxMemory != "" && !validSystemdSize(o.maxMemory) {
 		return fmt.Errorf("invalid memory limit %q", o.maxMemory)
+	}
+	if err := o.validateLog(); err != nil {
+		return err
 	}
 	if err := validateSystemUser(o.runAsUser); err != nil {
 		return err
@@ -2185,8 +2219,16 @@ func renderUnit(options startOptions, system bool) (string, error) {
 	for _, command := range options.execStartPre {
 		builder.WriteString("ExecStartPre=" + command + "\n")
 	}
+	command := options.command
+	if options.logMode == logModeFile {
+		wrapper, err := logExecCommand(options)
+		if err != nil {
+			return "", err
+		}
+		command = append(wrapper, command...)
+	}
 	builder.WriteString("ExecStart=")
-	for i, arg := range options.command {
+	for i, arg := range command {
 		if i > 0 {
 			builder.WriteByte(' ')
 		}
@@ -2213,6 +2255,9 @@ func renderUnit(options startOptions, system bool) (string, error) {
 	}
 	builder.WriteString("Restart=" + options.restart + "\n")
 	builder.WriteString("RestartSec=" + options.restartSec + "\n")
+	if options.logMode == logModeFile {
+		builder.WriteString(logUnitProperties(options, system))
+	}
 	if options.maxMemory != "" {
 		builder.WriteString("MemoryMax=" + options.maxMemory + "\n")
 	}

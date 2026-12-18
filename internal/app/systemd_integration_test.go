@@ -25,7 +25,7 @@ func TestGeneratedUnitsPassSystemdAnalyzeVerify(t *testing.T) {
 	options.startLimitBurst = "20"
 	options.maxMemory = "64M"
 	options.health = healthConfig{Probe: probeConfig{Kind: "http", Target: "http://127.0.0.1:3000/health", Timeout: "5s", Retries: 3, RetryDelay: "1s"}, Interval: "30s", StartPeriod: "10s", Action: "restart"}
-	unit, err := renderUnit(options, false)
+	unit, err := renderUnit(withJournal(options), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestGeneratedUnitsPassSystemdAnalyzeVerify(t *testing.T) {
 	systemOptions.execStop = "/bin/true"
 	systemOptions.execReload = "/bin/true"
 	systemOptions.onFailure = []string{"network.target"}
-	systemUnit, err := renderUnit(systemOptions, true)
+	systemUnit, err := renderUnit(withJournal(systemOptions), true)
 	if err != nil {
 		t.Fatal(err)
 	}

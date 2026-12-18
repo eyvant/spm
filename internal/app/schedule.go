@@ -220,7 +220,7 @@ func (a *application) installScheduled(options startOptions, config persistedSta
 	if a.isTemplate(options.name) {
 		return fmt.Errorf("service %q runs multiple instances; delete it before scheduling it as a task", options.name)
 	}
-	unit, err := renderUnit(options, a.system)
+	unit, err := a.renderServiceUnit(options)
 	if err != nil {
 		return err
 	}

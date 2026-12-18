@@ -249,15 +249,20 @@ tar -xzf "${temporary_dir}/${archive}" -C "$temporary_dir"
 # spm-scheduler, which runs scheduled jobs. Release builds are reproducible,
 # so a runtime is replaced, and its running processes moved onto it, only when
 # the file itself changed: a release that changes only the CLI touches
-# nothing. Linux needs no runtime: systemd runs services and timers itself.
+# nothing. On Linux systemd runs services and timers itself, and only
+# spm-supervisor ships: it keeps the output of services started with
+# --log file in rotating logs. Running services keep the copy they started
+# with, so replacing it restarts nothing.
 is_darwin=false
 runtimes="spm-supervisor spm-scheduler"
 if [ "$(uname -s)" = Darwin ]; then
   is_darwin=true
-  for runtime in $runtimes; do
-    [ -f "${temporary_dir}/${runtime}" ] || fail "release archive does not contain ${runtime}"
-  done
+else
+  runtimes="spm-supervisor"
 fi
+for runtime in $runtimes; do
+  [ -f "${temporary_dir}/${runtime}" ] || fail "release archive does not contain ${runtime}"
+done
 
 mkdir -p "$install_dir"
 upgrading=false
@@ -270,17 +275,17 @@ printf 'Installed spm %s to %s/spm\n' "$version" "$install_dir"
 "${install_dir}/spm" version
 
 upgrade_flags=""
-if [ "$is_darwin" = true ]; then
-  for runtime in $runtimes; do
-    if [ -f "${install_dir}/${runtime}" ] && cmp -s "${temporary_dir}/${runtime}" "${install_dir}/${runtime}"; then
-      printf '%s is unchanged\n' "$runtime"
-    else
-      install -m 0755 "${temporary_dir}/${runtime}" "${install_dir}/${runtime}"
-      printf 'Installed a new %s\n' "$runtime"
+for runtime in $runtimes; do
+  if [ -f "${install_dir}/${runtime}" ] && cmp -s "${temporary_dir}/${runtime}" "${install_dir}/${runtime}"; then
+    printf '%s is unchanged\n' "$runtime"
+  else
+    install -m 0755 "${temporary_dir}/${runtime}" "${install_dir}/${runtime}"
+    printf 'Installed a new %s\n' "$runtime"
+    if [ "$is_darwin" = true ]; then
       upgrade_flags="${upgrade_flags} --${runtime#spm-}"
     fi
-  done
-fi
+  fi
+done
 
 # Running processes keep the previous binary in memory. A running service's
 # spm-supervisor switches to the new one in place, without restarting the

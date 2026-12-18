@@ -424,6 +424,7 @@ func (b *windowsBackend) startWithOptions(options startOptions, activate bool, j
 		JobCPURate: jobCPURate,
 		RunAs:      runAs, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...),
 	}
+	config.LogMaxBytes, config.LogBackups = options.supervisorLog()
 	if err := b.writeConfig(config); err != nil {
 		return fmt.Errorf("write Windows service config: %w", err)
 	}
@@ -468,6 +469,9 @@ func (b *windowsBackend) startWithOptions(options startOptions, activate bool, j
 
 func rejectWindowsStartOptions(o startOptions) error {
 	if _, err := supervisor.ParseMemoryLimit(o.maxMemory); err != nil {
+		return err
+	}
+	if err := o.requireFileLog("Windows"); err != nil {
 		return err
 	}
 	var unsupported []string
@@ -591,12 +595,14 @@ func (b *windowsBackend) prepareDeclaration(service serviceDeclaration) (windows
 		return windowsServiceConfig{}, err
 	}
 	config := windowsServiceConfig{Version: windowsStateVersion, Name: options.name, Description: options.description, Cwd: options.cwd, Command: append([]string(nil), options.command...), Env: append([]string(nil), options.env...), EnvFile: options.envFile, Restart: options.restart, RestartSec: options.restartSec, MaxMemory: options.maxMemory, Enabled: options.enable, RunAs: runAs, After: append([]string(nil), options.after...), Wants: append([]string(nil), options.wants...), Requires: append([]string(nil), options.requires...)}
+	config.LogMaxBytes, config.LogBackups = options.supervisorLog()
 	config.JobCPURate = service.WindowsJobCPURate
 	if service.hasSchedule() {
 		config.Mode, config.Restart = "schedule", "no"
 		config.Schedule, config.Timezone, config.TimerOnBoot = service.Schedule, timezone, service.TimerOnBoot
 		config.TimerInterval, config.TimerRandomDelay, config.Persistent = service.TimerInterval, service.TimerRandomDelay, service.Persistent
 		record := scheduler.Record{Version: 1, Name: config.Name, Command: config.Command, Cwd: config.Cwd, Schedule: config.Schedule, Timezone: config.Timezone, TimerOnBoot: config.TimerOnBoot, TimerInterval: config.TimerInterval, TimerRandomDelay: config.TimerRandomDelay, Persistent: config.Persistent, CreatedAt: time.Now()}
+		record.LogMaxBytes, record.LogBackups = config.LogMaxBytes, config.LogBackups
 		if err := scheduler.Validate(record); err != nil {
 			return windowsServiceConfig{}, err
 		}

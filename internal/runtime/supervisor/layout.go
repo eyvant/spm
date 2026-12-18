@@ -17,16 +17,20 @@ const StateVersion = 1
 
 // Config is a service's config.json.
 type Config struct {
-	Version          int      `json:"version"`
-	Name             string   `json:"name"`
-	Description      string   `json:"description"`
-	Cwd              string   `json:"cwd"`
-	Command          []string `json:"command"`
-	Env              []string `json:"env,omitempty"`
-	EnvFile          string   `json:"env_file,omitempty"`
-	Restart          string   `json:"restart"`
-	RestartSec       string   `json:"restart_sec"`
-	MaxMemory        string   `json:"max_memory,omitempty"`
+	Version     int      `json:"version"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Cwd         string   `json:"cwd"`
+	Command     []string `json:"command"`
+	Env         []string `json:"env,omitempty"`
+	EnvFile     string   `json:"env_file,omitempty"`
+	Restart     string   `json:"restart"`
+	RestartSec  string   `json:"restart_sec"`
+	MaxMemory   string   `json:"max_memory,omitempty"`
+	// LogMaxBytes and LogBackups set service.log's rotation; unset means
+	// common.DefaultLogMaxBytes and common.DefaultLogBackups.
+	LogMaxBytes      int64    `json:"log_max_bytes,omitempty"`
+	LogBackups       *int     `json:"log_backups,omitempty"`
 	JobCPURate       uint32   `json:"job_cpu_rate,omitempty"`
 	Enabled          bool     `json:"enabled"`
 	RunAs            string   `json:"run_as,omitempty"`

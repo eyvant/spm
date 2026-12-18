@@ -22,19 +22,23 @@ import (
 const RecordVersion = 1
 
 type Record struct {
-	Version          int       `json:"version"`
-	Name             string    `json:"name"`
-	Command          []string  `json:"command"`
-	Cwd              string    `json:"cwd"`
-	Env              []string  `json:"env,omitempty"`
-	EnvFile          string    `json:"env_file,omitempty"`
-	Schedule         string    `json:"schedule,omitempty"`
-	Timezone         string    `json:"timezone,omitempty"`
-	TimerOnBoot      string    `json:"timer_on_boot,omitempty"`
-	TimerInterval    string    `json:"timer_interval,omitempty"`
-	TimerRandomDelay string    `json:"timer_randomized_delay,omitempty"`
-	Persistent       bool      `json:"persistent,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
+	Version          int      `json:"version"`
+	Name             string   `json:"name"`
+	Command          []string `json:"command"`
+	Cwd              string   `json:"cwd"`
+	Env              []string `json:"env,omitempty"`
+	EnvFile          string   `json:"env_file,omitempty"`
+	Schedule         string   `json:"schedule,omitempty"`
+	Timezone         string   `json:"timezone,omitempty"`
+	TimerOnBoot      string   `json:"timer_on_boot,omitempty"`
+	TimerInterval    string   `json:"timer_interval,omitempty"`
+	TimerRandomDelay string   `json:"timer_randomized_delay,omitempty"`
+	Persistent       bool     `json:"persistent,omitempty"`
+	// LogMaxBytes and LogBackups set the output log's rotation; unset
+	// means the defaults.
+	LogMaxBytes int64     `json:"log_max_bytes,omitempty"`
+	LogBackups  *int      `json:"log_backups,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type State struct {
@@ -651,7 +655,7 @@ func Run(args []string, stdout, stderr io.Writer) (err error) {
 	if err := WriteState(statePath, state); err != nil {
 		return err
 	}
-	output, closeOutput, err := scheduledOutput(stdout, stderr, logPath)
+	output, closeOutput, err := scheduledOutput(stdout, stderr, logPath, record)
 	if err != nil {
 		return err
 	}
@@ -741,11 +745,12 @@ func OccurrenceKey(record Record, due time.Time) (string, error) {
 	return "timer:" + due.UTC().Format(time.RFC3339Nano), nil
 }
 
-func scheduledOutput(stdout, stderr io.Writer, path string) (io.Writer, func(), error) {
+func scheduledOutput(stdout, stderr io.Writer, path string, record Record) (io.Writer, func(), error) {
 	if path == "" {
 		return io.MultiWriter(stdout, stderr), func() {}, nil
 	}
-	file, err := common.OpenRotatingLog(path, common.DefaultLogMaxBytes, common.DefaultLogBackups)
+	maxBytes, backups := common.LogLimits(record.LogMaxBytes, record.LogBackups)
+	file, err := common.OpenRotatingLog(path, maxBytes, backups)
 	if err != nil {
 		return nil, func() {}, err
 	}

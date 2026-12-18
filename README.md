@@ -101,7 +101,7 @@ small runtimes installed next to it:
 
 | Runtime | Platforms | Runs |
 | --- | --- | --- |
-| `spm-supervisor` | Windows, macOS | every service, and its log files (systemd and journald do this on Linux) |
+| `spm-supervisor` | Windows, macOS, Linux | every service and its log files on Windows and macOS; on Linux, where systemd runs services, only the log files of services started with `--log file` |
 | `spm-scheduler` | Windows, macOS | the scheduler daemon and every scheduled-job run |
 
 Release builds of the runtimes are reproducible, and the installer replaces a
@@ -165,7 +165,8 @@ On Linux, that one command:
 3. Starts the process immediately.
 4. Enables it to start again with the user manager.
 5. Restarts it if it exits.
-6. Sends stdout and stderr to journald.
+6. Keeps stdout and stderr in rotating log files (`--log journal` sends them
+   to journald instead).
 
 On Windows it creates an equivalent user service: a detached supervisor owns
 the process and its restart policy, a hidden Startup shortcut launches enabled
@@ -361,8 +362,8 @@ spm logs api -n 20           # last 20 entries
 spm logs api -f              # follow
 spm logs api worker -f       # merge several services
 spm logs                     # merge all spm services
-spm logs api --since 1h --grep 'error|warn'
-spm logs api --boot --output json
+spm logs api --grep 'error|warn'
+spm logs api --since 1h --boot --output json   # --log journal services
 ```
 
 `--grep` takes a regular expression and ignores case unless the pattern has
@@ -381,10 +382,43 @@ spm logs --spm               # the same for every service, one name per line
 spm logs --scheduler         # the spm scheduler itself (Windows, macOS)
 ```
 
-On Linux, journald keeps everything: a service's output is its unit's journal,
-`--spm` selects systemd's own messages about the unit, and journald's settings
-decide how much is kept. There is no spm scheduler on Linux; systemd timers run
-scheduled jobs.
+On Linux `--spm` selects systemd's own messages about the unit from the
+journal. There is no spm scheduler on Linux; systemd timers run scheduled jobs.
+
+#### Where output goes: `--log`
+
+By default (`--log file`) spm keeps a service's output in rotating files on
+every platform. Two options set the rotation, on Linux, Windows and macOS
+alike:
+
+```bash
+spm start app.js --name api --log-max-size 50M --log-backups 3
+```
+
+`--log-max-size` (default `10M`, at least `4K`) is the size at which the file
+rotates, and `--log-backups` (default `5`, up to 1000) is how many rotated
+files (`.1` through `.N`) are kept, so a service never uses more than about
+`SIZE × (BACKUPS + 1)`. Lowering `--log-backups` removes the extra files at the
+next rotation.
+
+On Linux the log files are in `~/.local/state/spm/services/NAME/` (or
+`$XDG_STATE_HOME/spm/services/NAME/`) for user services and
+`/var/log/spm/NAME/` for system services; each instance of an `--instances`
+service writes its own `service-N.log`. The unit runs the command through
+`spm-supervisor systemd`, which starts a small log writer and then replaces
+itself with the command, so systemd still supervises the command itself:
+its PID, `Type=notify`, `$MAINPID`, stop signals and exit status are the
+command's own. Nothing reaches journald or syslog, and no root access is
+needed to limit how much a user service writes.
+
+`--log journal` (Linux only) sends the output to journald, as spm did before
+`--log` existed. journald then decides how much is kept for all services
+together, through `SystemMaxUse=` in `journald.conf`, which needs root, and on
+many distributions it forwards every line to syslog as well. `--log-max-size`
+and `--log-backups` do not apply to it. `spm logs --since`, `--until`,
+`--boot` and `--output` read the journal, so they need `--log journal`.
+Services created before `--log` existed keep the journal until they are
+started again with `--log file`.
 
 On Windows and macOS spm keeps three kinds of log files in the data directory
 (`%APPDATA%\spm`, `%ProgramData%\spm`, `~/Library/Application Support/spm` or
@@ -396,7 +430,8 @@ On Windows and macOS spm keeps three kinds of log files in the data directory
 | `services/NAME/spm.log` | timestamped records of starts, exits, restarts, scheduled runs and supervisor upgrades | `spm-supervisor`, `spm-scheduler` |
 | `scheduler.log` | the scheduler daemon's own timestamped log | `spm-scheduler` |
 
-Every file rotates at 10 MiB and keeps five backups (`.1` through `.5`).
+`service.log` rotates as `--log-max-size` and `--log-backups` say; the
+other files rotate at 10 MiB and keep five backups (`.1` through `.5`).
 Rotation happens while data is written, also during a long-running service or
 scheduled run, because the service writes into a pipe and spm writes the file.
 `spm status NAME` shows both paths of a service.
@@ -804,7 +839,7 @@ spm creates ordinary systemd units, so native tools continue to work:
 
 ```bash
 systemctl --user status spm-api.service
-journalctl --user --unit spm-api.service --follow
+journalctl --user --unit spm-api.service --follow   # --log journal services
 systemctl --user cat spm-api.service
 ```
 

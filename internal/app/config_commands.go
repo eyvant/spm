@@ -90,7 +90,7 @@ func (a *application) mutateConfig(command string, args []string) error {
 	for i := 1; i < len(args); i++ {
 		key, inline, hasInline := strings.Cut(args[i], "=")
 		value := inline
-		boolean := key == "--enable" || key == "--no-enable" || key == "--no-health" || key == "--mise" || key == "--no-mise" || key == "--persistent" || key == "--no-persistent" || command == "unset" && (key == "--cron-restart" || key == "--schedule" || key == "--timer-on-boot" || key == "--timer-interval" || key == "--timer-randomized-delay" || key == "--max-memory" || key == "--env-file" || key == "--user" || key == "--group" || key == "--description" || key == "--exec-stop" || key == "--exec-reload" || key == "--start-limit-interval" || key == "--start-limit-burst" || key == "--type" || key == "--pid-file" || key == "--timezone")
+		boolean := key == "--enable" || key == "--no-enable" || key == "--no-health" || key == "--mise" || key == "--no-mise" || key == "--persistent" || key == "--no-persistent" || command == "unset" && (key == "--cron-restart" || key == "--schedule" || key == "--timer-on-boot" || key == "--timer-interval" || key == "--timer-randomized-delay" || key == "--max-memory" || key == "--log" || key == "--log-max-size" || key == "--log-backups" || key == "--env-file" || key == "--user" || key == "--group" || key == "--description" || key == "--exec-stop" || key == "--exec-reload" || key == "--start-limit-interval" || key == "--start-limit-burst" || key == "--type" || key == "--pid-file" || key == "--timezone")
 		if !hasInline && !boolean {
 			if i+1 >= len(args) {
 				return fmt.Errorf("%s requires a value", key)
@@ -135,6 +135,15 @@ func (a *application) mutateConfig(command string, args []string) error {
 			}
 		case "--max-memory":
 			config.MaxMemory = value
+		case "--log":
+			if command == "unset" {
+				value = logModeFile
+			}
+			config.Log = value
+		case "--log-max-size":
+			config.LogMaxSize = value
+		case "--log-backups":
+			config.LogBackups = value
 		case "--env-file":
 			config.EnvFile = value
 		case "--user":

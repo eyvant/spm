@@ -1,0 +1,185 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func readTestUnit(t *testing.T, a *application, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(a.unitPath(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// A new Linux service keeps its output in rotating files: the command runs
+// behind spm-supervisor systemd, and Restart= also applies when the log
+// writer died and SIGPIPE ended the command.
+func TestStartDefaultsToLogFiles(t *testing.T) {
+	a, _ := newTestApplication(t, &fakeRunner{})
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "go", "--", "version"}); err != nil {
+		t.Fatal(err)
+	}
+	unit := readTestUnit(t, a, "api")
+	directory, _ := linuxLogDir("api", false)
+	logFile := filepath.Join(directory, "service.log")
+	for _, want := range []string{
+		` "systemd" "--log" ` + quoteSystemdExec(logFile) + ` "--max-bytes" "10485760" "--backups" "5" "--" `,
+		"Restart=always\nRestartSec=3s\n" + logRestartForce,
+		"ReadWritePaths=-" + escapeSystemdPath(directory) + "\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("unit lacks %q:\n%s", want, unit)
+		}
+	}
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		t.Errorf("log directory was not created: %v", err)
+	}
+	if config, err := a.readServiceConfig("api"); err != nil || config.Log != logModeFile {
+		t.Errorf("saved log mode = %q, %v", config.Log, err)
+	}
+}
+
+func TestStartLogOptions(t *testing.T) {
+	a, _ := newTestApplication(t, &fakeRunner{})
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--restart", "no", "--log-max-size", "512K", "--log-backups", "2", "go", "--", "version"}); err != nil {
+		t.Fatal(err)
+	}
+	unit := readTestUnit(t, a, "api")
+	if !strings.Contains(unit, `"--max-bytes" "524288" "--backups" "2" "--"`) {
+		t.Errorf("unit does not use the requested limits:\n%s", unit)
+	}
+	if strings.Contains(unit, logRestartForce) {
+		t.Errorf("Restart=no service is restarted after SIGPIPE:\n%s", unit)
+	}
+	if err := a.start([]string{"--name", "plain", "--cwd", a.unitDir, "--log", "journal", "go", "--", "version"}); err != nil {
+		t.Fatal(err)
+	}
+	if unit := readTestUnit(t, a, "plain"); strings.Contains(unit, `"systemd" "--log"`) || strings.Contains(unit, logRestartForce) {
+		t.Errorf("--log journal unit runs the log writer:\n%s", unit)
+	}
+	for _, args := range [][]string{
+		{"--log", "syslog"},
+		{"--log", "journal", "--log-max-size", "10M"},
+		{"--log", "journal", "--log-backups", "3"},
+		{"--log-max-size", "1K"},
+		{"--log-max-size", "ten"},
+		{"--log-backups", "-1"},
+		{"--log-backups", "1001"},
+	} {
+		args = append([]string{"--name", "bad", "--cwd", a.unitDir}, append(args, "go", "--", "version")...)
+		if err := a.start(args); err == nil {
+			t.Errorf("start %v succeeded", args)
+		}
+	}
+}
+
+// systemd creates a system service's log directory for its User=.
+func TestSystemServiceLogDirectory(t *testing.T) {
+	options := defaultStartOptions()
+	options.name, options.cwd, options.command = "api", "/srv/api", []string{"/usr/bin/api"}
+	a := &application{system: true}
+	unit, err := a.renderServiceUnit(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unit, "LogsDirectory=spm/api\n") || strings.Contains(unit, "ReadWritePaths=") {
+		t.Errorf("system unit:\n%s", unit)
+	}
+}
+
+// Each instance of a template service writes its own file.
+func TestInstancesWriteOneLogFileEach(t *testing.T) {
+	a, _ := newTestApplication(t, &fakeRunner{})
+	startInstances(t, a, "2")
+	template, err := os.ReadFile(a.templatePath("api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(template), "service-%i.log") {
+		t.Errorf("template does not log per instance:\n%s", template)
+	}
+	files, journal, err := a.linuxLogFiles([]string{"api"})
+	if err != nil || len(journal) != 0 || len(files) != 2 || files[0].label != "api@0" || !strings.HasSuffix(files[1].path, "service-1.log") {
+		t.Errorf("linuxLogFiles = %+v, %v, %v", files, journal, err)
+	}
+}
+
+// Services saved before --log existed keep the journal, also when they are
+// started again with --force.
+func TestSavedServicesWithoutLogModeKeepTheJournal(t *testing.T) {
+	a, _ := newTestApplication(t, &fakeRunner{})
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "--log", "journal", "go", "--", "version"}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := a.readServiceConfig("api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Log = ""
+	if err := a.writeServiceConfig("api", config); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.start([]string{"--name", "api", "--force", "go", "--", "version"}); err != nil {
+		t.Fatal(err)
+	}
+	if unit := readTestUnit(t, a, "api"); strings.Contains(unit, `"systemd" "--log"`) {
+		t.Errorf("an old service moved to log files:\n%s", unit)
+	}
+	if options := optionsFromPersisted("api", persistedStartConfig{}, false); options.logMode != logModeJournal {
+		t.Errorf("saved config without log = %q", options.logMode)
+	}
+	var output strings.Builder
+	writeDeclaration(&output, "api", persistedStartConfig{Command: []string{"/bin/api"}})
+	if !strings.Contains(output.String(), `log = "journal"`) {
+		t.Errorf("export of an old service:\n%s", output.String())
+	}
+}
+
+// spm logs reads a --log file service's files, and the journal for the
+// rest; --spm still reads systemd's records.
+func TestLogsReadsLogFiles(t *testing.T) {
+	runner := &fakeRunner{}
+	a, output := newTestApplication(t, runner)
+	if err := a.start([]string{"--name", "api", "--cwd", a.unitDir, "go", "--", "version"}); err != nil {
+		t.Fatal(err)
+	}
+	directory, _ := linuxLogDir("api", false)
+	if err := os.WriteFile(filepath.Join(directory, "service.log.1"), []byte("old line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "service.log"), []byte("first\nsecond match\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner.calls = nil
+	output.Reset()
+	if err := a.logs([]string{"api", "--lines", "2"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != "first\nsecond match\n" || len(runner.calls) != 0 {
+		t.Errorf("logs printed %q and ran %s", got, callsString(runner.calls))
+	}
+	if err := a.logs([]string{"api", "--output", "cat"}); err == nil {
+		t.Error("--output was accepted for a --log file service")
+	}
+	if err := a.logs([]string{"api", "--spm"}); err != nil || !strings.Contains(callsString(runner.calls), "USER_UNIT=spm-api.service") {
+		t.Errorf("--spm did not read the journal: %v %s", err, callsString(runner.calls))
+	}
+	if err := a.remove("api"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(directory); !os.IsNotExist(err) {
+		t.Errorf("delete left the log files: %v", err)
+	}
+}
+
+func TestDeclarationResetsLogOptions(t *testing.T) {
+	args := strings.Join(serviceDeclaration{Name: "api", Command: []string{"api"}, LogBackups: "3"}.startArgs(true, false), " ")
+	if !strings.Contains(args, "--log file --log-max-size  --log-backups ") || !strings.HasSuffix(strings.SplitN(args, "--log-backups 3", 2)[0], " ") {
+		t.Errorf("start arguments = %s", args)
+	}
+}

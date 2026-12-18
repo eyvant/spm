@@ -416,6 +416,10 @@ Start options:
   --pid-file PATH             PID file for --type forking
   -i, --instances COUNT       Run COUNT instances from a template unit
   --max-memory SIZE           Set a memory limit (restart threshold on macOS)
+  --log MODE                  file (default): rotating files kept by spm;
+                              journal: journald (Linux only)
+  --log-max-size SIZE         Rotate the log file at SIZE, defaults to 10M
+  --log-backups COUNT         Rotated log files to keep, defaults to 5
   --max-cpu PERCENT           Set CPUQuota, for example 200%
   --max-tasks COUNT           Set TasksMax
   --nice VALUE                Set process priority
@@ -516,6 +520,9 @@ Options:
   --pid-file PATH             PID file for --type forking
   -i, --instances COUNT       Run COUNT template instances
   --max-memory SIZE           cgroup MemoryMax limit
+  --log MODE                  file (default) or journal
+  --log-max-size SIZE         Rotate the log file at SIZE, defaults to 10M
+  --log-backups COUNT         Rotated log files to keep, defaults to 5
   --max-cpu PERCENT           cgroup CPUQuota limit
   --max-tasks COUNT           cgroup TasksMax limit
   --nice VALUE                Process priority
@@ -594,6 +601,9 @@ Without a name, logs from all managed services are merged.
 By default spm shows what the services wrote. --spm shows what spm recorded
 about them instead: starts, exits and exit codes, scheduled runs, restarts and
 supervisor upgrades. On Linux that is systemd's own messages about the units.
+
+A service started with --log file (the default) keeps its output in rotating
+files; --since, --until, --boot and --output need --log journal.
 
 Options:
   -f, --follow                Follow new log entries
@@ -1126,6 +1136,13 @@ func (a *application) removeSavedConfig(name string) error {
 	if err := os.RemoveAll(a.historyDirectory(name)); err != nil {
 		return fmt.Errorf("remove saved service history: %w", err)
 	}
+	// The log files of --log file go with the service, as on Windows and
+	// macOS.
+	if directory, err := linuxLogDir(name, a.system); err == nil {
+		if err := os.RemoveAll(directory); err != nil {
+			return fmt.Errorf("remove service logs: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -1470,6 +1487,7 @@ func (a *application) configRows(name string) [][2]string {
 		{"restart delay", valueOr(config.RestartSec, "-")},
 		{"timezone", valueOr(config.Timezone, "system")},
 		{"memory limit", valueOr(config.MaxMemory, "-")},
+		{"log", a.logDescription(name, config)},
 		{"user", runUser},
 		{"group", valueOr(config.Group, "default")},
 		{"env file", valueOr(config.EnvFile, "-")},
@@ -1591,11 +1609,31 @@ func (a *application) logs(args []string) error {
 			return nil
 		}
 	}
-	var units []string
 	for _, name := range names {
 		if !a.exists(name) {
 			return fmt.Errorf("service %q is not managed by spm", name)
 		}
+	}
+	if !options.spm && !options.health {
+		files, journalNames, err := a.linuxLogFiles(names)
+		if err != nil {
+			return err
+		}
+		if len(files) > 0 {
+			if options.since != "" || options.until != "" || options.output != "" || options.boot {
+				return errors.New("--since, --until, --boot and --output read the journal; services started with --log file keep their output in files, which spm logs reads with --lines, --follow and --grep")
+			}
+			if len(journalNames) > 0 && options.follow {
+				return fmt.Errorf("--follow cannot read log files and the journal together; %s write to the journal (--log journal)", strings.Join(journalNames, ", "))
+			}
+			if err := printLogFiles(a.stdout, files, options); err != nil || len(journalNames) == 0 {
+				return err
+			}
+		}
+		names = journalNames
+	}
+	var units []string
+	for _, name := range names {
 		if !options.health {
 			units = append(units, a.serviceUnits(name)...)
 		} else if a.hasHealth(name) {

@@ -11,6 +11,9 @@ DECLARED=$PREFIX-declared
 SCHEDULE=$PREFIX-schedule
 SCHEDULE_DECLARED=$PREFIX-schedule-declared
 CRASHING=$PREFIX-crashing
+LOGGY=$PREFIX-loggy
+JOURNALED=$PREFIX-journaled
+LOG_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/spm/services/$LOGGY
 TOML=/tmp/$PREFIX.toml
 MARKER=SPM_LINUX_USER_READY_$PREFIX
 SCHEDULE_MARKER=/tmp/$PREFIX-schedule-marker
@@ -18,7 +21,7 @@ SCHEDULE_MARKER=/tmp/$PREFIX-schedule-marker
 cleanup() {
   trap - ERR
   set +e
-  for name in "$CRASHING" "$SCHEDULE_DECLARED" "$SCHEDULE" "$DEPENDENT" "$DEPENDENCY" "$DECLARED" "$MAIN"; do
+  for name in "$JOURNALED" "$LOGGY" "$CRASHING" "$SCHEDULE_DECLARED" "$SCHEDULE" "$DEPENDENT" "$DEPENDENCY" "$DECLARED" "$MAIN"; do
     "$SPM" delete --yes "$name" >/dev/null 2>&1
   done
   rm -f "$TOML"
@@ -41,11 +44,32 @@ cleanup
 "$SPM" start --name "$MAIN" --cwd /tmp --restart no --wait --wait-command /bin/true /bin/sh -- -c "echo $MARKER; exec /bin/sleep 300"
 systemctl --user is-active --quiet "spm-$MAIN.service"
 systemctl --user is-enabled --quiet "spm-$MAIN.service"
-"$SPM" logs --lines 20 --output cat --grep "$MARKER" "$MAIN" | grep -F "$MARKER"
+"$SPM" logs --lines 20 --grep "$MARKER" "$MAIN" | grep -F "$MARKER"
 PID_BEFORE=$(systemctl --user show "spm-$MAIN.service" --property=MainPID --value)
 "$SPM" restart "$MAIN"
 PID_AFTER=$(systemctl --user show "spm-$MAIN.service" --property=MainPID --value)
 [[ $PID_BEFORE != "$PID_AFTER" && $PID_AFTER != 0 ]]
+
+# --log file (the default): output goes to rotating files within the limits,
+# not to the journal.
+"$SPM" start --name "$LOGGY" --no-enable --restart no --log-max-size 64K --log-backups 2 /usr/bin/yes -- "$MARKER-loggy"
+sleep 1
+"$SPM" stop "$LOGGY"
+test -e "$LOG_DIR/service.log.2"
+test ! -e "$LOG_DIR/service.log.3"
+for file in "$LOG_DIR"/service.log*; do
+  test "$(stat -c %s "$file")" -le 65536
+done
+"$SPM" logs --lines 1 "$LOGGY" | grep -F "$MARKER-loggy"
+! journalctl --user --no-pager -o cat -u "spm-$LOGGY.service" | grep -qF "$MARKER-loggy"
+"$SPM" delete --yes "$LOGGY"
+test ! -e "$LOG_DIR"
+
+# --log journal keeps the journal, with journalctl's options.
+"$SPM" start --name "$JOURNALED" --no-enable --restart no --log journal /bin/sh -- -c "echo $MARKER-journal; exec /bin/sleep 300"
+sleep 1
+"$SPM" logs --lines 20 --output cat --grep "$MARKER-journal" "$JOURNALED" | grep -F "$MARKER-journal"
+
 "$SPM" disable "$MAIN"
 test "$(systemctl --user is-enabled "spm-$MAIN.service" || true)" = disabled
 "$SPM" enable "$MAIN"

@@ -63,20 +63,21 @@ case "${1:-}" in
 esac
 EOF
 chmod 0755 "${fixture_dir}/payload/spm"
-payload_files=spm
+payload_runtimes=spm-supervisor
 if [ "$platform" = macos ]; then
-  for runtime in spm-scheduler spm-supervisor; do
-    cat > "${fixture_dir}/payload/${runtime}" <<EOF
+  payload_runtimes="spm-scheduler spm-supervisor"
+fi
+for runtime in $payload_runtimes; do
+  cat > "${fixture_dir}/payload/${runtime}" <<EOF
 #!/bin/sh
 case "\${1:-}" in
   version) printf '${runtime} 1\\n' ;;
   *) exit 2 ;;
 esac
 EOF
-    chmod 0755 "${fixture_dir}/payload/${runtime}"
-  done
-  payload_files="spm spm-scheduler spm-supervisor"
-fi
+  chmod 0755 "${fixture_dir}/payload/${runtime}"
+done
+payload_files="spm $payload_runtimes"
 # shellcheck disable=SC2086
 tar -czf "${fixture_dir}/${archive}" -C "${fixture_dir}/payload" $payload_files
 
@@ -134,7 +135,13 @@ if [ "$platform" = macos ]; then
   cmp -s "${install_dir}/spm-supervisor" "${fixture_dir}/payload/spm-supervisor" || fail "spm-supervisor was not installed"
 else
   [ ! -e "${install_dir}/spm-scheduler" ] || fail "Linux install added spm-scheduler"
-  [ ! -e "${install_dir}/spm-supervisor" ] || fail "Linux install added spm-supervisor"
+  cmp -s "${install_dir}/spm-supervisor" "${fixture_dir}/payload/spm-supervisor" || fail "spm-supervisor was not installed"
+  # A changed spm-supervisor is replaced; running services keep the copy
+  # they started with, so nothing restarts.
+  printf '# previous build\n' >> "${install_dir}/spm-supervisor"
+  sh "$installer" --version 9.8.7 --completion zsh
+  cmp -s "${install_dir}/spm-supervisor" "${fixture_dir}/payload/spm-supervisor" || fail "upgrade did not replace a changed spm-supervisor"
+  [ ! -e "$upgrade_marker" ] || fail "a Linux upgrade restarted spm processes"
 fi
 
 # Same scheduler file: upgrading the CLI restarts nothing.

@@ -40,6 +40,9 @@ type serviceDeclaration struct {
 	WindowsJobCPURate   uint32
 	MacOSResourceLimits launchdResourceLimits
 	MaxMemory           string
+	Log                 string
+	LogMaxSize          string
+	LogBackups          string
 	User                string
 	Group               string
 	Properties          []string
@@ -277,7 +280,7 @@ func (a *application) declarationAction(options startOptions, config persistedSt
 	if !a.exists(options.name) {
 		return "create", nil
 	}
-	unit, err := renderUnit(options, a.system)
+	unit, err := a.renderServiceUnit(options)
 	if err != nil {
 		return "", err
 	}
@@ -319,6 +322,7 @@ func (service serviceDeclaration) startArgs(force, system bool) []string {
 			"--no-start-limit", "--no-max-memory", "--clear-properties", "--clear-exec-hooks", "--clear-on-failure",
 			"--restart", "always", "--restart-sec", "3s", "--env-file", "", "--interpreter", "", "--description", "",
 			"--type", "", "--pid-file", "", "--timezone", "", "--instances", "0",
+			"--log", logModeFile, "--log-max-size", "", "--log-backups", "",
 		)
 		if system {
 			args = append(args, "--user", "", "--group", "")
@@ -339,6 +343,9 @@ func (service serviceDeclaration) startArgs(force, system bool) []string {
 	appendValue("--env-file", service.EnvFile)
 	appendValue("--interpreter", service.Interpreter)
 	appendValue("--max-memory", service.MaxMemory)
+	appendValue("--log", service.Log)
+	appendValue("--log-max-size", service.LogMaxSize)
+	appendValue("--log-backups", service.LogBackups)
 	appendValue("--user", service.User)
 	appendValue("--group", service.Group)
 	appendValue("--type", service.Type)
@@ -656,6 +663,16 @@ func setDeclarationValue(service *serviceDeclaration, key, raw string) error {
 		return setString(&service.Interpreter)
 	case "max_memory":
 		return setString(&service.MaxMemory)
+	case "log":
+		return setString(&service.Log)
+	case "log_max_size":
+		return setString(&service.LogMaxSize)
+	case "log_backups":
+		if _, err := strconv.Atoi(raw); err != nil {
+			return errors.New("log_backups must be an integer")
+		}
+		service.LogBackups = raw
+		return nil
 	case "user":
 		return setString(&service.User)
 	case "group":

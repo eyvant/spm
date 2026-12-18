@@ -60,11 +60,11 @@ func TestLogsWithoutNameMergesAllServices(t *testing.T) {
 	if err := a.logs(nil); err != nil {
 		t.Fatal(err)
 	}
+	// api was started with the default --log file, so only worker, which
+	// has no saved config, is read from the journal.
 	got := callsString(runner.calls)
-	for _, want := range []string{"--unit spm-api@0.service", "--unit spm-api@1.service", "--unit spm-worker.service"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("journalctl call does not contain %q: %s", want, got)
-		}
+	if !strings.Contains(got, "--unit spm-worker.service") || strings.Contains(got, "spm-api") {
+		t.Errorf("journalctl call = %s, want worker only", got)
 	}
 }
 
@@ -306,7 +306,7 @@ func TestRenderUnitServiceTypes(t *testing.T) {
 	options := defaultStartOptions()
 	options.name, options.cwd, options.command = "api", "/srv/api", []string{"/usr/sbin/daemon"}
 	options.serviceType, options.pidFile = "forking", "/run/api.pid"
-	unit, err := renderUnit(options, false)
+	unit, err := renderUnit(withJournal(options), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestRenderUnitServiceTypes(t *testing.T) {
 		t.Fatalf("unexpected unit:\n%s", unit)
 	}
 	options.instances, options.pidFile = 2, "/run/api-{{instance}}.pid"
-	unit, err = renderUnit(options, false)
+	unit, err = renderUnit(withJournal(options), false)
 	if err != nil {
 		t.Fatal(err)
 	}

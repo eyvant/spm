@@ -41,6 +41,13 @@ func writeDeclaration(w io.Writer, name string, config persistedStartConfig) {
 	}
 	writeTOMLString(&builder, "env_file", config.EnvFile)
 	writeTOMLString(&builder, "max_memory", config.MaxMemory)
+	if mode := savedLogMode(config.Log); mode != logModeFile {
+		writeTOMLString(&builder, "log", mode)
+	}
+	writeTOMLString(&builder, "log_max_size", config.LogMaxSize)
+	if config.LogBackups != "" {
+		builder.WriteString("log_backups = " + config.LogBackups + "\n")
+	}
 	writeTOMLString(&builder, "user", config.User)
 	writeTOMLString(&builder, "group", config.Group)
 	writeTOMLString(&builder, "type", config.Type)
