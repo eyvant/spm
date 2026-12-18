@@ -4,7 +4,11 @@ package supervisor
 
 import (
 	"encoding/json"
+	"os/exec"
+	"syscall"
+
 	"errors"
+	"github.com/eyvant/spm/internal/runtime/common"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,5 +99,67 @@ func TestParseAdopt(t *testing.T) {
 		if _, _, _, err := parseAdopt(spec); err == nil {
 			t.Errorf("parseAdopt(%q) succeeded", spec)
 		}
+	}
+}
+
+// startOrphan starts a process in its own group, as a service with a memory
+// limit runs, and reaps it in the background as launchd would once its
+// supervisor is gone.
+func startOrphan(t *testing.T) (*exec.Cmd, <-chan struct{}) {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", "exec >/dev/null 2>&1; while :; do sleep 0.1; done")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	return cmd, exited
+}
+
+// A supervisor killed with SIGKILL leaves a service with its own process
+// group running; the next supervisor stops it before starting a new one.
+func TestStopLeftoverServiceStopsOrphanOfDeadSupervisor(t *testing.T) {
+	l := Layout{Root: t.TempDir()}
+	if err := os.MkdirAll(l.ServiceDir("job"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	orphan, exited := startOrphan(t)
+	if err := l.WriteState(State{Version: StateVersion, Name: "job", Status: "running", SupervisorPID: 999999, PID: orphan.Process.Pid, StartedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	events := common.OpenEventLog(l.EventLogPath("job"), nil)
+	defer events.Close()
+	stopLeftoverService(l, "job", events)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the leftover service is still running")
+	}
+	data, _ := os.ReadFile(l.EventLogPath("job"))
+	if !strings.Contains(string(data), "previous supervisor that is gone") {
+		t.Errorf("spm.log does not record the stop:\n%s", data)
+	}
+}
+
+// A recorded process ID whose process started at another time belongs to
+// some other process now, and is left alone.
+func TestStopLeftoverServiceKeepsReusedPID(t *testing.T) {
+	l := Layout{Root: t.TempDir()}
+	if err := os.MkdirAll(l.ServiceDir("job"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other, exited := startOrphan(t)
+	if err := l.WriteState(State{Version: StateVersion, Name: "job", Status: "running", SupervisorPID: 999999, PID: other.Process.Pid, StartedAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	events := common.OpenEventLog(l.EventLogPath("job"), nil)
+	defer events.Close()
+	stopLeftoverService(l, "job", events)
+	select {
+	case <-exited:
+		t.Fatal("a process with a reused ID was stopped")
+	case <-time.After(300 * time.Millisecond):
 	}
 }

@@ -98,6 +98,8 @@ func runLaunchd(l Layout, name, adoptSpec string, sampleInterval time.Duration) 
 	state := State{Version: StateVersion, Name: name, Status: "running", SupervisorPID: os.Getpid(), Build: build}
 	if adoptSpec != "" {
 		state.Restarts = l.ReadState(name).Restarts
+	} else {
+		stopLeftoverService(l, name, events)
 	}
 	for {
 		restart, err := runLaunchdChild(l, name, adoptSpec, config, events, output, &state, signals, memoryLimit, sampleInterval)
@@ -106,6 +108,45 @@ func runLaunchd(l Layout, name, adoptSpec string, sampleInterval time.Duration) 
 		}
 		adoptSpec = ""
 		state.Restarts++
+	}
+}
+
+// leftoverStopTimeout is how long a leftover service has to exit after
+// SIGTERM before it is killed.
+const leftoverStopTimeout = 10 * time.Second
+
+// stopLeftoverService stops the service process a previous supervisor
+// started, when that supervisor died without stopping it. launchd ends the
+// processes in a dead job's process group, but a service with a memory limit
+// runs in a group of its own and survives as an orphan; left running, it
+// would run next to the copy this supervisor is about to start, outside
+// spm stop and the memory limit. A process is stopped only when its start
+// time matches the recorded start, so a reused process ID is never touched.
+func stopLeftoverService(l Layout, name string, events *common.EventLog) {
+	previous := l.ReadState(name)
+	if previous.PID <= 0 || previous.SupervisorPID > 0 && previous.SupervisorPID != os.Getpid() {
+		return
+	}
+	pid := previous.PID
+	if !common.IsProcessStartedAt(pid, previous.StartedAt) {
+		return
+	}
+	target := pid
+	if group, err := unix.Getpgid(pid); err == nil && group == pid {
+		target = -pid
+	}
+	events.Printf("supervisor %d found process %d of a previous supervisor that is gone; stopping it", os.Getpid(), pid)
+	_ = unix.Kill(target, unix.SIGTERM)
+	deadline := time.Now().Add(leftoverStopTimeout)
+	for common.ProcessAlive(pid) && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if common.ProcessAlive(pid) {
+		events.Printf("process %d did not exit after SIGTERM; killing it", pid)
+		_ = unix.Kill(target, unix.SIGKILL)
+	} else if target < 0 {
+		// The service is gone; end whatever else it left in its group.
+		_ = unix.Kill(target, unix.SIGKILL)
 	}
 }
 

@@ -21,3 +21,20 @@ func TestHoldsLockRejectsAReusedProcessID(t *testing.T) {
 		t.Error("a process that started after the lock was written holds it")
 	}
 }
+
+// A process is recognised by its start time, not by its ID alone.
+func TestIsProcessStartedAt(t *testing.T) {
+	started, ok := processStarted(os.Getpid())
+	if !ok {
+		if IsProcessStartedAt(os.Getpid(), time.Now()) {
+			t.Fatal("a process with an unknown start time was recognised")
+		}
+		t.Skip("process start times are not available here")
+	}
+	if !IsProcessStartedAt(os.Getpid(), started.Add(time.Second)) {
+		t.Error("this process was not recognised by its start time")
+	}
+	if IsProcessStartedAt(os.Getpid(), started.Add(-time.Hour)) {
+		t.Error("a process that started an hour later was taken for this one")
+	}
+}
