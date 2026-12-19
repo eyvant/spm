@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRotatingLogRotatesDuringWritesAndRetainsBackups(t *testing.T) {
@@ -24,19 +26,7 @@ func TestRotatingLogRotatesDuringWritesAndRetainsBackups(t *testing.T) {
 	if err := log.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for file, want := range map[string]string{
-		path:        "3333333333",
-		path + ".1": "2222222222",
-		path + ".2": "1111111111",
-	} {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(data) != want {
-			t.Errorf("%s = %q, want %q", file, data, want)
-		}
-	}
+	checkLogFiles(t, path, "3333333333", "2222222222", "1111111111")
 }
 
 func TestRotatingLogSplitsSingleLargeWrite(t *testing.T) {
@@ -51,19 +41,7 @@ func TestRotatingLogSplitsSingleLargeWrite(t *testing.T) {
 	if err := log.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for file, want := range map[string]string{
-		path:        "kl",
-		path + ".1": "fghij",
-		path + ".2": "abcde",
-	} {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(data) != want {
-			t.Errorf("%s = %q, want %q", file, data, want)
-		}
-	}
+	checkLogFiles(t, path, "kl", "fghij", "abcde")
 }
 
 func TestRotatingLogRotatesOversizedFileWhenOpened(t *testing.T) {
@@ -272,6 +250,148 @@ func TestRotationDropsBackupsBeyondTheLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if output.String() != "backup 1\ncurrent\n" {
+		t.Errorf("tail = %q", output.String())
+	}
+}
+
+// checkLogFiles checks the current file, the plain .1, and the backups after
+// it, which Close leaves compressed: as .N.gz, or on Windows in place under
+// their own name, or as .N.zip (compress_windows_test.go).
+func checkLogFiles(t *testing.T, path string, want ...string) {
+	t.Helper()
+	for index, content := range want {
+		var data []byte
+		var err error
+		if index == 0 {
+			data, err = os.ReadFile(path)
+		} else {
+			data, err = readBackup(path, index)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != content {
+			t.Errorf("file %d = %q, want %q", index, data, content)
+		}
+		if index == 0 {
+			continue
+		}
+		forms := 0
+		for _, file := range backupForms(path, index) {
+			if _, err := os.Stat(file); err == nil {
+				forms++
+			}
+		}
+		_, plainErr := os.Stat(backupPath(path, index))
+		_, gzErr := os.Stat(backupPath(path, index) + ".gz")
+		switch {
+		case forms != 1:
+			t.Errorf("backup %d is kept in %d forms", index, forms)
+		case index == 1 && plainErr != nil:
+			t.Errorf("backup 1 is not plain: %v", plainErr)
+		case index > 1 && runtime.GOOS != "windows" && gzErr != nil:
+			t.Errorf("backup %d is not compressed: %v", index, gzErr)
+		}
+	}
+}
+
+// Backups past .1 are compressed, and keep moving down as they rotate;
+// readers read them in order. Plain backups an earlier spm left, or a
+// compression cut short, are compressed when the log is opened.
+func TestRotationCompressesOlderBackups(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "service.log")
+	// What an earlier spm left: plain backups, one of them compressed
+	// already but not yet removed, and a stale temporary file.
+	for index, content := range []string{"", "b1\n", "b2\n", "b3\n"} {
+		if index > 0 {
+			if err := os.WriteFile(backupPath(path, index), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := archiveBackup(path, 3, backupArchiveSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backupPath(path, 3), []byte("b3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := backupPath(path, 2) + backupArchiveSuffix + ".99.tmp"
+	if err := os.WriteFile(stale, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	log, err := OpenRotatingLog(path, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkLogFiles(t, path, "", "b1\n", "b2\n", "b3\n")
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("the stale temporary file is left: %v", err)
+	}
+	log, err = OpenRotatingLog(path, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"c1\n", "c2\n"} {
+		if _, err := log.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkLogFiles(t, path, "c2\n", "c1\n", "b1\n", "b2\n", "b3\n")
+	var output strings.Builder
+	if err := PrintRotatedLogTail(&output, path, -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "b3\nb2\nb1\nc1\nc2\n" {
+		t.Errorf("tail = %q", output.String())
+	}
+}
+
+// Both archive forms read back as they were written, wherever they are
+// found: a log directory may move between machines.
+func TestArchivedBackupsReadBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.log")
+	for index, suffix := range map[int]string{2: ".gz", 3: ".zip"} {
+		content := fmt.Sprintf("backup %d\n", index)
+		if err := os.WriteFile(backupPath(path, index), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := archiveBackup(path, index, suffix); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(backupPath(path, index)); !os.IsNotExist(err) {
+			t.Errorf("backup %d is still plain: %v", index, err)
+		}
+		if data, err := readBackup(path, index); err != nil || string(data) != content {
+			t.Errorf("backup %d reads %q, %v", index, data, err)
+		}
+	}
+	for file, content := range map[string]string{backupPath(path, 1): "backup 1\n", path: "current\n"} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rotateLogFiles(path, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(backupPath(path, 4) + ".zip"); err != nil {
+		t.Errorf("the zip did not move down: %v", err)
+	}
+	var output strings.Builder
+	if err := PrintRotatedLogTail(&output, path, -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "backup 3\nbackup 2\nbackup 1\ncurrent\n" {
 		t.Errorf("tail = %q", output.String())
 	}
 }

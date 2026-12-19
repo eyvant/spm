@@ -400,8 +400,21 @@ spm start app.js --name api --log-max-size 50M --log-backups 3
 `--log-max-size` (default `10M`, at least `4K`) is the size at which the file
 rotates, and `--log-backups` (default `5`, up to 1000) is how many rotated
 files (`.1` through `.N`) are kept, so a service never uses more than about
-`SIZE × (BACKUPS + 1)`. Lowering `--log-backups` removes the extra files at the
-next rotation.
+`SIZE × (BACKUPS + 1)`, and in practice much less: every rotated file but the
+newest is compressed, in the background, so writing does not wait for it,
+each platform its own way:
+
+- Linux and macOS: gzip, as `.2.gz` through `.N.gz`; `zcat` or `zless` read
+  them.
+- Windows: in place, with the NTFS compression `compact /exe:lzx` uses. The
+  files keep their names (`.2` through `.N`) and read as plain text in any
+  program; Explorer shows the room they take as "Size on disk". On a file
+  system that cannot (ReFS, FAT, a network share) they become `.N.zip`,
+  which Explorer opens.
+
+`.1` stays plain, so that `spm logs --follow` can read the end of the file
+that just rotated. `spm logs` reads every form alike.
+Lowering `--log-backups` removes the extra files at the next rotation.
 
 On Linux the log files are in `~/.local/state/spm/services/NAME/` (or
 `$XDG_STATE_HOME/spm/services/NAME/`) for user services and
@@ -435,7 +448,8 @@ On Windows and macOS spm keeps three kinds of log files in the data directory
 | `scheduler.log` | the scheduler daemon's own timestamped log | `spm-scheduler` |
 
 `service.log` rotates as `--log-max-size` and `--log-backups` say; the
-other files rotate at 10 MiB and keep five backups (`.1` through `.5`).
+other files rotate at 10 MiB and keep five backups (`.1` through `.5`,
+compressed as above).
 Rotation happens while data is written, also during a long-running service or
 scheduled run, because the service writes into a pipe and spm writes the file.
 `spm status NAME` shows both paths of a service.

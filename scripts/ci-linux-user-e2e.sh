@@ -55,11 +55,15 @@ PID_AFTER=$(systemctl --user show "spm-$MAIN.service" --property=MainPID --value
 "$SPM" start --name "$LOGGY" --no-enable --restart no --log-max-size 64K --log-backups 2 /usr/bin/yes -- "$MARKER-loggy"
 sleep 1
 "$SPM" stop "$LOGGY"
-test -e "$LOG_DIR/service.log.2"
-test ! -e "$LOG_DIR/service.log.3"
+# .1 stays plain; older backups are compressed.
+test -e "$LOG_DIR/service.log.1"
+test -e "$LOG_DIR/service.log.2.gz"
+test ! -e "$LOG_DIR/service.log.2"
+test ! -e "$LOG_DIR/service.log.3.gz"
 for file in "$LOG_DIR"/service.log*; do
   test "$(stat -c %s "$file")" -le 65536
 done
+gzip -t "$LOG_DIR/service.log.2.gz"
 "$SPM" logs --lines 1 "$LOGGY" | grep -F "$MARKER-loggy"
 ! journalctl --user --no-pager -o cat -u "spm-$LOGGY.service" | grep -qF "$MARKER-loggy"
 "$SPM" delete --yes "$LOGGY"
