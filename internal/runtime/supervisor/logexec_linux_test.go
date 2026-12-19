@@ -93,7 +93,7 @@ func TestLogExecKeepsPIDAndExitStatus(t *testing.T) {
 }
 
 // Output larger than --max-bytes rotates into numbered backups, and no more
-// than --backups of them are kept.
+// than --backups of them are kept; those after .1 are compressed.
 func TestLogExecRotates(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "service.log")
 	script := `i=0; while [ $i -lt 400 ]; do echo "line $i 0123456789012345678901234567890123456789"; i=$((i+1)); done`
@@ -102,7 +102,21 @@ func TestLogExecRotates(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForLog(t, logPath, "line 399")
-	for _, name := range []string{logPath, logPath + ".1", logPath + ".2"} {
+	// The detached writer compresses .2 in the background, and before it
+	// exits.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, gzErr := os.Stat(logPath + ".2.gz")
+		_, plainErr := os.Stat(logPath + ".2")
+		if gzErr == nil && os.IsNotExist(plainErr) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf(".2 was not compressed: %v, %v", gzErr, plainErr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, name := range []string{logPath, logPath + ".1", logPath + ".2.gz"} {
 		info, err := os.Stat(name)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -111,8 +125,10 @@ func TestLogExecRotates(t *testing.T) {
 			t.Errorf("%s is %d bytes, over the 4096 limit", name, info.Size())
 		}
 	}
-	if _, err := os.Stat(logPath + ".3"); !os.IsNotExist(err) {
-		t.Errorf("a third backup was kept: %v", err)
+	for _, name := range []string{logPath + ".3", logPath + ".3.gz"} {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Errorf("a third backup was kept: %v", err)
+		}
 	}
 }
 

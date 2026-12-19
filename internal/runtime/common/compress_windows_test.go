@@ -16,7 +16,8 @@ import (
 var getCompressedFileSize = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCompressedFileSizeW")
 
 // On Windows a rotated backup keeps its name and is compressed in place, so
-// every program reads it as text, and it takes less room on disk.
+// every program reads it as text, and it takes less room on disk; where the
+// file system cannot, it becomes a zip.
 func TestWindowsCompressesBackupsInPlace(t *testing.T) {
 	path := filepath.Join(localTempDir(t), "service.log")
 	var line strings.Builder
@@ -38,7 +39,18 @@ func TestWindowsCompressesBackupsInPlace(t *testing.T) {
 	}
 	backup := backupPath(path, 2)
 	if archive := archivedBackup(path, 2); archive != "" {
-		t.Fatalf("the backup was archived as %s", archive)
+		// This file system cannot compress in place, as on the CI runners'
+		// work drive: the backup is a zip instead, which reads back whole.
+		if archive != backup+".zip" {
+			t.Fatalf("the backup was archived as %s", archive)
+		}
+		if _, err := os.Stat(backup); !os.IsNotExist(err) {
+			t.Errorf("the backup is kept plain too: %v", err)
+		}
+		if data, err := readBackup(path, 2); err != nil || string(data) != content {
+			t.Fatalf("the zip does not read as it was written: %v", err)
+		}
+		t.Skip("no compression in place on this file system; checked the zip")
 	}
 	data, err := os.ReadFile(backup)
 	if err != nil || string(data) != content {
