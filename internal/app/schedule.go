@@ -240,6 +240,12 @@ func (a *application) installScheduled(options startOptions, config persistedSta
 	if a.hasHealth(options.name) {
 		oldHealthState = a.readActivationState(healthTimerName(options.name))
 	}
+	// spm set leaves a schedule that was stopped stopped.
+	keepStopped := false
+	if options.update && replacing && a.hasSchedule(options.name) {
+		state := a.readActivationState(scheduleTimerName(options.name))
+		keepStopped = state.activeKnown && !state.active
+	}
 	changed := false
 	defer func() {
 		if returnErr == nil || !changed {
@@ -287,7 +293,11 @@ func (a *application) installScheduled(options startOptions, config persistedSta
 		return fmt.Errorf("reload systemd manager: %w", err)
 	}
 	if options.enable {
-		if _, err := a.runSystemctl("enable", "--now", scheduleTimerName(options.name)); err != nil {
+		action := []string{"enable", "--now"}
+		if keepStopped {
+			action = []string{"enable"}
+		}
+		if _, err := a.runSystemctl(append(action, scheduleTimerName(options.name))...); err != nil {
 			return fmt.Errorf("enable schedule %s: %w", options.name, err)
 		}
 	} else if replacing {

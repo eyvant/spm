@@ -38,31 +38,36 @@ type startOptions struct {
 	force              bool
 	enable             bool
 	installOnly        bool
-	command            []string
-	explicitCmd        bool
-	maxMemory          string
-	runAsUser          string
-	runAsGroup         string
-	executablePath     string
-	properties         []string
-	execStartPre       []string
-	execStartPost      []string
-	execStop           string
-	execReload         string
-	after              []string
-	wants              []string
-	requires           []string
-	onFailure          []string
-	set                map[string]bool
-	wait               bool
-	waitTimeout        time.Duration
-	waitProbe          probeConfig
-	health             healthConfig
-	serviceType        string
-	pidFile            string
-	timezone           string
-	instances          int
-	sandbox            string
+	// update marks a change by spm set: the units are rewritten, and the
+	// processes keep running as they are, a stopped service stays stopped,
+	// unless restartNow (set --now) restarts a running one.
+	update         bool
+	restartNow     bool
+	command        []string
+	explicitCmd    bool
+	maxMemory      string
+	runAsUser      string
+	runAsGroup     string
+	executablePath string
+	properties     []string
+	execStartPre   []string
+	execStartPost  []string
+	execStop       string
+	execReload     string
+	after          []string
+	wants          []string
+	requires       []string
+	onFailure      []string
+	set            map[string]bool
+	wait           bool
+	waitTimeout    time.Duration
+	waitProbe      probeConfig
+	health         healthConfig
+	serviceType    string
+	pidFile        string
+	timezone       string
+	instances      int
+	sandbox        string
 	// logMode is where the service's output goes: "file" (rotating files
 	// that spm keeps, the default) or "journal" (Linux only). Services
 	// saved before --log existed have none and keep the journal.
@@ -260,8 +265,15 @@ func (a *application) installInstances(options startOptions, savedConfig persist
 		oldUnits = []string{unitName(name)}
 	}
 	oldStates := make(map[string]activationState, len(oldUnits))
+	stopped := true
 	for _, unit := range oldUnits {
 		oldStates[unit] = a.readActivationState(unit)
+		stopped = stopped && oldStates[unit].activeKnown && !oldStates[unit].active
+	}
+	// spm set rewrites the template of the same instances in place; it
+	// restarts them only with --now, and only when some of them run.
+	if options.update && options.instances > 0 && a.isTemplate(name) && (stopped || !options.restartNow) {
+		return a.updateInstances(options, savedConfig, stopped)
 	}
 	var template string
 	if options.instances > 0 {
@@ -362,6 +374,56 @@ func (a *application) installInstances(options startOptions, savedConfig persist
 	fmt.Fprintf(a.stdout, "%s started as %s with %d instances\n", name, templateUnitName(name), options.instances)
 	a.printStartNotices(options)
 	return nil
+}
+
+// updateInstances rewrites the template of a service's instances, and
+// leaves the instances as they run.
+func (a *application) updateInstances(options startOptions, savedConfig persistedStartConfig, stopped bool) (returnErr error) {
+	name := options.name
+	template, err := a.renderServiceUnit(options)
+	if err != nil {
+		return err
+	}
+	backups, err := snapshotFiles([]string{a.templatePath(name), a.serviceConfigPath(name)})
+	if err != nil {
+		return fmt.Errorf("back up existing unit files: %w", err)
+	}
+	defer func() {
+		if returnErr == nil {
+			return
+		}
+		if err := restoreFiles(backups); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("restore previous unit files: %w", err))
+		}
+		_, _ = a.runSystemctl("daemon-reload")
+	}()
+	if err := writeFileAtomic(a.templatePath(name), []byte(template), 0o644); err != nil {
+		return fmt.Errorf("write template unit file: %w", err)
+	}
+	if _, err := a.runSystemctl("daemon-reload"); err != nil {
+		return fmt.Errorf("reload systemd manager: %w", err)
+	}
+	action := "disable"
+	if options.enable {
+		action = "enable"
+	}
+	if _, err := a.runSystemctl(append([]string{action}, instanceUnits(name, options.instances)...)...); err != nil {
+		return fmt.Errorf("%s instances of %s: %w", action, name, err)
+	}
+	if err := a.writeServiceConfig(name, savedConfig); err != nil {
+		return err
+	}
+	a.printUpdated(name, stopped)
+	return nil
+}
+
+// printUpdated reports a service spm set changed without restarting it.
+func (a *application) printUpdated(name string, stopped bool) {
+	if stopped {
+		fmt.Fprintf(a.stdout, "%s updated (stopped)\n", name)
+		return
+	}
+	fmt.Fprintf(a.stdout, "%s updated; the change applies at the next restart (spm restart %s, or set --now)\n", name, name)
 }
 
 func (a *application) printStartNotices(options startOptions) {
@@ -520,6 +582,49 @@ func (a *application) installPrepared(options startOptions, savedConfig persiste
 	}
 	if _, err := a.runSystemctl("daemon-reload"); err != nil {
 		return fmt.Errorf("reload systemd manager: %w", err)
+	}
+	stopped := oldUnitState.activeKnown && !oldUnitState.active
+	if options.update && replacing && (stopped || !options.restartNow) {
+		units := []string{unitName(options.name)}
+		if options.cronRestart != "" {
+			units = append(units, cronRestartTimerName(options.name))
+		}
+		if options.health.Probe.Kind != "" {
+			units = append(units, healthTimerName(options.name))
+		}
+		action := "disable"
+		if options.enable {
+			action = "enable"
+		}
+		if _, err := a.runSystemctl(append([]string{action}, units...)...); err != nil {
+			return fmt.Errorf("%s %s: %w", action, options.name, err)
+		}
+		// Timers that ran before keep running, on their new schedule, and
+		// a running service gets the timers newly added to it.
+		for _, timer := range []struct {
+			wanted, had bool
+			name        string
+			state       activationState
+		}{{options.cronRestart != "", hadCronRestart, cronRestartTimerName(options.name), oldTimerState}, {options.health.Probe.Kind != "", hadHealth, healthTimerName(options.name), oldHealthState}} {
+			action := ""
+			if timer.wanted && timer.had && timer.state.active {
+				action = "restart"
+			} else if timer.wanted && !timer.had && !stopped {
+				action = "start"
+			}
+			if action == "" {
+				continue
+			}
+			if _, err := a.runSystemctl(action, timer.name); err != nil {
+				return fmt.Errorf("%s %s: %w", action, timer.name, err)
+			}
+		}
+		if err := a.writeServiceConfig(options.name, savedConfig); err != nil {
+			return err
+		}
+		succeeded = true
+		a.printUpdated(options.name, stopped)
+		return nil
 	}
 	if options.installOnly {
 		if replacing {

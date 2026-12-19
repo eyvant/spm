@@ -362,7 +362,22 @@ func TestSetScheduleHealthAndInstanceOptions(t *testing.T) {
 	if err := a.installConfig("scaled", config, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.mutateConfig("set", []string{"scaled", "--instances", "2"}); err != nil {
+	if err := a.mutateConfig("set", []string{"scaled", "--instances", "2"}); err == nil || !strings.Contains(err.Error(), "--now") {
+		t.Fatalf("--instances without --now: %v", err)
+	}
+	if err := a.mutateConfig("set", []string{"scaled", "--instances", "2", "--now"}); err != nil {
 		t.Fatal(err)
+	}
+	// The same instances get a new template in place, and keep running.
+	runner := a.runner.(*fakeRunner)
+	runner.calls = nil
+	if err := a.mutateConfig("set", []string{"scaled", "--env", "MODE=1"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := callsString(runner.calls); strings.Contains(calls, "start") || strings.Contains(calls, "--now") || !strings.Contains(calls, "daemon-reload") {
+		t.Errorf("set restarted the instances: %s", calls)
+	}
+	if !strings.Contains(readTestUnit(t, a, "scaled@"), "MODE=1") {
+		t.Error("the template was not rewritten")
 	}
 }

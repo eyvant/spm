@@ -38,7 +38,7 @@ var scheduleCompletionOptions = append(append([]string(nil), startCompletionOpti
 	"--cron", "--on-boot", "--interval", "--randomized-delay", "--persistent", "--run-now")
 
 var configCompletionOptions = []string{
-	"--cwd", "--description", "--restart", "--restart-sec", "--cron-restart", "--schedule",
+	"--now", "--cwd", "--description", "--restart", "--restart-sec", "--cron-restart", "--schedule",
 	"--timer-on-boot", "--timer-interval", "--timer-randomized-delay", "--max-memory", "--log", "--log-max-size", "--log-backups", "--env-file",
 	"--user", "--group", "--enable", "--no-enable", "--persistent", "--no-persistent", "--mise",
 	"--no-mise", "--env", "--property", "--exec-start-pre", "--exec-start-post", "--exec-stop",
@@ -156,7 +156,7 @@ func (a *application) completionCandidates(args []string) []string {
 		return filterCompletionCandidates(a.completionServiceNames(true), current)
 	case "set", "unset", "rollback":
 		if len(commandArgs) == 0 {
-			return filterCompletionCandidates(a.completionServiceNames(false), current)
+			return filterCompletionCandidates(a.completionServiceNames(command != "rollback"), current)
 		}
 		return filterCompletionCandidates(completionOptions(command), current)
 	case "clone":

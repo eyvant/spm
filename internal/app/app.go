@@ -375,7 +375,7 @@ Common commands:
   spm signal <SIGNAL> <name...|all> [--all-processes]
   spm scale <name> <count>
   spm doctor
-  spm set|unset <name> [options]
+  spm set|unset <name|all> [--now] [options]
   spm clone <source> <destination>
   spm history|rollback <name>
   spm delete <name...|all> [--yes]
@@ -641,7 +641,7 @@ Options may appear before or after the service name.
 			fmt.Fprintf(w, "Usage:\n  spm %s <name...|all>\n", command)
 		}
 	case "set", "unset":
-		fmt.Fprintf(w, "Usage:\n  spm %s <name> [options]\n", command)
+		fmt.Fprintf(w, "Usage:\n  spm %s <name|all> [--now] [options]\n\nThe change is saved and the units rewritten; a running service keeps\nrunning on the old config until it is restarted, and a stopped service\nstays stopped. --now restarts the services that run, at once.\n\nWith all, every managed service gets the change, and those it leaves as\nthey are are not touched. spm set all --log file moves every service off\nthe journal.\n", command)
 	case "clone":
 		fmt.Fprintln(w, "Usage:\n  spm clone <source> <destination>")
 	case "history":

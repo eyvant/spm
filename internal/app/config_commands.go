@@ -1,11 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,7 +60,68 @@ func (a *application) mutateConfig(command string, args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("%s requires a service name and at least one option", command)
 	}
-	name := args[0]
+	target, parsed := args[0], splitNow(args[1:])
+	if len(parsed.rest) == 0 {
+		return fmt.Errorf("%s requires a service name and at least one option", command)
+	}
+	if target == "all" {
+		return a.mutateAllConfigs(command, parsed.rest, parsed.now)
+	}
+	return a.mutateServiceConfig(command, target, parsed.rest, false, parsed.now)
+}
+
+type setArgs struct {
+	rest []string
+	now  bool
+}
+
+// splitNow takes --now out of set's options; what follows --command is the
+// command and is kept as it is.
+func splitNow(args []string) setArgs {
+	result := setArgs{}
+	for i, arg := range args {
+		if arg == "--command" {
+			result.rest = append(result.rest, args[i:]...)
+			break
+		}
+		if arg == "--now" {
+			result.now = true
+			continue
+		}
+		result.rest = append(result.rest, arg)
+	}
+	return result
+}
+
+// mutateAllConfigs applies the same set or unset to every managed service,
+// as `spm set all --log file` does to move them all off the journal. A
+// service the change leaves as it is is not touched at all.
+func (a *application) mutateAllConfigs(command string, args []string, now bool) error {
+	if slices.Contains(args, "--command") {
+		return fmt.Errorf("%s all does not accept --command", command)
+	}
+	names, err := a.managedNames()
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		fmt.Fprintln(a.stdout, "No services managed by spm.")
+		return nil
+	}
+	var errs []error
+	for _, name := range names {
+		if err := a.mutateServiceConfig(command, name, args, true, now); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// mutateServiceConfig changes a service's saved config and rewrites its
+// units. The service keeps running as it is, on the old config until it is
+// restarted; now restarts it at once if it runs. A stopped service stays
+// stopped either way.
+func (a *application) mutateServiceConfig(command, name string, args []string, skipUnchanged, now bool) error {
 	if err := validateName(name); err != nil {
 		return err
 	}
@@ -66,6 +129,12 @@ func (a *application) mutateConfig(command string, args []string) error {
 	if err != nil {
 		return err
 	}
+	oldInstances := config.Instances
+	before, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	args = append([]string{name}, args...)
 	for i := 1; i < len(args); i++ {
 		if args[i] != "--command" {
 			continue
@@ -85,7 +154,7 @@ func (a *application) mutateConfig(command string, args []string) error {
 		updated := persistedConfigFrom(options)
 		updated.Mode, updated.Schedule, updated.Persistent = config.Mode, config.Schedule, config.Persistent
 		updated.TimerOnBoot, updated.TimerInterval, updated.TimerRandomDelay = config.TimerOnBoot, config.TimerInterval, config.TimerRandomDelay
-		return a.installConfig(name, updated, true)
+		return a.updateConfig(name, updated, now)
 	}
 	for i := 1; i < len(args); i++ {
 		key, inline, hasInline := strings.Cut(args[i], "=")
@@ -139,7 +208,7 @@ func (a *application) mutateConfig(command string, args []string) error {
 			if command == "unset" {
 				value = logModeFile
 			}
-			config.Log = value
+			config.Log = persistedLogMode(value)
 		case "--log-max-size":
 			config.LogMaxSize = value
 		case "--log-backups":
@@ -240,7 +309,7 @@ func (a *application) mutateConfig(command string, args []string) error {
 			config.Timezone = value
 		case "--instances":
 			if command == "unset" {
-				return errors.New("use `spm set NAME --instances N`, or `spm scale NAME N` to keep running instances")
+				return errors.New("use `spm set NAME --instances N --now`, or `spm scale NAME N` to keep running instances")
 			}
 			count, err := parseInstanceCount(value)
 			if err != nil {
@@ -257,7 +326,20 @@ func (a *application) mutateConfig(command string, args []string) error {
 			config.Restart = "always"
 		}
 	}
-	return a.installConfig(name, config, true)
+	if skipUnchanged {
+		after, err := json.Marshal(config)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(before, after) {
+			fmt.Fprintf(a.stdout, "%s: unchanged\n", name)
+			return nil
+		}
+	}
+	if config.Instances != oldInstances && !now {
+		return fmt.Errorf("changing --instances starts or stops instances: add --now, or use spm scale %s N", name)
+	}
+	return a.updateConfig(name, config, now)
 }
 
 func mutateString(values []string, value string, remove bool) []string {
@@ -297,7 +379,18 @@ func mutateKeyValue(values []string, value string, remove bool) []string {
 }
 
 func (a *application) installConfig(name string, config persistedStartConfig, force bool) error {
-	options := optionsFromPersisted(name, config, force)
+	return a.installConfigWith(optionsFromPersisted(name, config, force), config)
+}
+
+// updateConfig installs the changed config of a service as spm set does:
+// see mutateServiceConfig.
+func (a *application) updateConfig(name string, config persistedStartConfig, now bool) error {
+	options := optionsFromPersisted(name, config, true)
+	options.update, options.restartNow = true, now
+	return a.installConfigWith(options, config)
+}
+
+func (a *application) installConfigWith(options startOptions, config persistedStartConfig) error {
 	if err := options.validatePrepared(); err != nil {
 		return err
 	}

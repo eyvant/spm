@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -138,6 +139,68 @@ func TestSavedServicesWithoutLogModeKeepTheJournal(t *testing.T) {
 	writeDeclaration(&output, "api", persistedStartConfig{Command: []string{"/bin/api"}})
 	if !strings.Contains(output.String(), `log = "journal"`) {
 		t.Errorf("export of an old service:\n%s", output.String())
+	}
+}
+
+// spm set all --log file moves every journal service to log files and
+// leaves a service that already writes them alone.
+func TestSetAllMovesServicesToLogFiles(t *testing.T) {
+	runner := &fakeRunner{}
+	a, output := newTestApplication(t, runner)
+	for _, name := range []string{"old", "older"} {
+		if err := a.start([]string{"--name", name, "--cwd", a.unitDir, "--log", "journal", "go", "--", "version"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.start([]string{"--name", "new", "--cwd", a.unitDir, "go", "--", "version"}); err != nil {
+		t.Fatal(err)
+	}
+	newUnit := readTestUnit(t, a, "new")
+	runner.calls = nil
+	output.Reset()
+	// old is stopped, older runs.
+	runner.runFunc = func(name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && slices.Contains(args, "is-active") {
+			if slices.Contains(args, "spm-old.service") {
+				return []byte("inactive\n"), nil
+			}
+			return []byte("active\n"), nil
+		}
+		return nil, nil
+	}
+	if err := a.mutateConfig("set", []string{"all", "--log", "file"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := callsString(runner.calls)
+	if strings.Contains(calls, "start spm-") || !strings.Contains(output.String(), "old updated (stopped)") || !strings.Contains(output.String(), "older updated; the change applies at the next restart") {
+		t.Errorf("set all without --now started or restarted a service: %q %s", output.String(), calls)
+	}
+	for _, name := range []string{"old", "older"} {
+		if unit := readTestUnit(t, a, name); !strings.Contains(unit, `"systemd" "--log"`) {
+			t.Errorf("%s still writes to the journal:\n%s", name, unit)
+		}
+	}
+	if !strings.Contains(newUnit, `"systemd" "--log"`) || readTestUnit(t, a, "new") != newUnit || !strings.Contains(output.String(), "new: unchanged") || strings.Contains(calls, "spm-new.service") {
+		t.Errorf("a file service was touched: %q %s", output.String(), calls)
+	}
+	// --now restarts what runs, and still leaves old stopped.
+	runner.calls = nil
+	if err := a.mutateConfig("set", []string{"all", "--now", "--env", "MODE=1"}); err != nil {
+		t.Fatal(err)
+	}
+	calls = callsString(runner.calls)
+	if strings.Contains(calls, "start spm-old.service") || !strings.Contains(calls, "restart spm-older.service") || !strings.Contains(calls, "restart spm-new.service") {
+		t.Errorf("set all --now: %s", calls)
+	}
+	runner.runFunc = nil
+	if err := a.mutateConfig("set", []string{"all", "--log", "journal"}); err != nil {
+		t.Fatal(err)
+	}
+	if config, err := a.readServiceConfig("old"); err != nil || config.Log != "" {
+		t.Errorf("--log journal saved %q: %v", config.Log, err)
+	}
+	if err := a.mutateConfig("set", []string{"all", "--command", "--", "go", "env"}); err == nil {
+		t.Error("set all accepted --command")
 	}
 }
 

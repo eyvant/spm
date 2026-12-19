@@ -420,7 +420,9 @@ many distributions it forwards every line to syslog as well. `--log-max-size`
 and `--log-backups` do not apply to it. `spm logs --since`, `--until`,
 `--boot` and `--output` read the journal, so they need `--log journal`.
 Services created before `--log` existed keep the journal until they are
-started again with `--log file`.
+changed with `spm set NAME --log file --now`; `spm set all --log file --now`
+changes every service, leaves alone those that already write files, and
+keeps stopped services stopped.
 
 On Windows and macOS spm keeps three kinds of log files in the data directory
 (`%APPDATA%\spm`, `%ProgramData%\spm`, `~/Library/Application Support/spm` or
@@ -465,11 +467,16 @@ spm start app.js --name api --force --no-cron-restart
 spm start app.js --name api --force --no-max-memory
 ```
 
-Small changes can also use `set` and `unset`:
+Small changes can also use `set` and `unset`. They save the change and
+rewrite the units without touching the processes: a running service keeps
+the old config until it is restarted, and a stopped one stays stopped.
+`--now` restarts the services that run. Changing `--instances` needs
+`--now`, or use `spm scale`.
 
 ```bash
-spm set api --env NODE_ENV=production --restart-sec 5s
-spm unset api --env OLD_KEY
+spm set api --env NODE_ENV=production --restart-sec 5s --now
+spm unset api --env OLD_KEY      # applies at the next spm restart api
+spm set all --log file --now     # every service; unchanged ones are left alone
 ```
 
 spm keeps previous saved configurations:
