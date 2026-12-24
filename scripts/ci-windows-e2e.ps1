@@ -21,7 +21,8 @@ $scheduled = "$prefix-$($Scope.ToLowerInvariant())-scheduled"
 $scheduledDeclared = "$prefix-$($Scope.ToLowerInvariant())-scheduled-declared"
 $rotation = "$prefix-$($Scope.ToLowerInvariant())-log-rotation"
 $crashing = "$prefix-user-crashing"
-$names = @($main, $dependency, $dependent, $declared, $scheduled, $scheduledDeclared, $rotation, $crashing)
+$jobbed = "$prefix-user-jobbed"
+$names = @($main, $dependency, $dependent, $declared, $scheduled, $scheduledDeclared, $rotation, $crashing, $jobbed)
 $oldData = [Environment]::GetEnvironmentVariable('SPM_WINDOWS_DATA_DIR', 'Process')
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $repo '.ci-tmp' }
 New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
@@ -412,6 +413,58 @@ $scheduleAccountLine
         }
         $row = Get-SpmRow $crashing
         if ($null -eq $row -or [int]$row.restarts -lt 2) { throw 'Restart policy was not exercised.' }
+
+        Write-Host '==> User service outlives the job object of the program that ran spm'
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SpmCiJob {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Basic { public long A; public long B; public uint LimitFlags; public UIntPtr C; public UIntPtr D; public uint E; public UIntPtr F; public uint G; public uint H; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Extended { public Basic Basic; public ulong I1, I2, I3, I4, I5, I6; public UIntPtr M1, M2, M3, M4; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateJobObject(IntPtr a, string n);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr j, int c, ref Extended i, uint l);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr j, uint c);
+    // A job that lets its processes start children outside it, as the
+    // desktop apps, terminals and CI runners that run spm often create.
+    public static IntPtr Create() {
+        IntPtr job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+        Extended info = new Extended();
+        info.Basic.LimitFlags = 0x800; // JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        if (!SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf(info))) throw new System.ComponentModel.Win32Exception();
+        return job;
+    }
+    public static void Assign(IntPtr job, IntPtr process) { if (!AssignProcessToJobObject(job, process)) throw new System.ComponentModel.Win32Exception(); }
+    public static void Terminate(IntPtr job) { if (!TerminateJobObject(job, 1)) throw new System.ComponentModel.Win32Exception(); }
+}
+'@
+        # A running service restarts on its current supervisor; only a start
+        # creates one, so the service starts from inside the job.
+        Start-Workload $jobbed
+        Invoke-Spm @('stop', $jobbed) | Out-Null
+        $job = [SpmCiJob]::Create()
+        $info = [Diagnostics.ProcessStartInfo]::new((Get-Command powershell.exe).Source)
+        $info.Arguments = "-NoProfile -NonInteractive -Command `"[Console]::In.ReadLine() | Out-Null; & '$Spm' run '$jobbed'; exit `$LASTEXITCODE`""
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $caller = [Diagnostics.Process]::Start($info)
+        # The caller waits for this line, so spm runs only once it is in the job.
+        [SpmCiJob]::Assign($job, $caller.Handle)
+        $caller.StandardInput.WriteLine('go')
+        if (-not $caller.WaitForExit(60000) -or $caller.ExitCode -ne 0) { throw "spm run $jobbed failed inside a job (exit $($caller.ExitCode))" }
+        Wait-Running $jobbed
+        $state = Get-Content -Raw -LiteralPath (Join-Path $data "services\$jobbed\state.json") | ConvertFrom-Json
+        [SpmCiJob]::Terminate($job)
+        Start-Sleep -Seconds 2
+        foreach ($processId in @($state.supervisor_pid, $state.pid)) {
+            if ($null -eq (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+                throw "Process $processId of $jobbed ended with the job of the program that ran spm"
+            }
+        }
+        if ((Get-SpmPid (Get-SpmRow $jobbed)) -ne $state.pid) { throw "$jobbed is not running on its process after the job ended" }
     } else {
         Write-Host '==> Built-in SCM accounts'
         foreach ($case in @(@('SYSTEM', 'LocalSystem'), @('LocalService', 'LocalService'), @('NetworkService', 'NetworkService'))) {

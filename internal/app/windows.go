@@ -715,18 +715,24 @@ func (b *windowsBackend) startManagedStack(name string, stack map[string]bool) e
 // spawnSupervisor starts a detached user-service supervisor from executable
 // and waits until the service runs.
 func (b *windowsBackend) spawnSupervisor(executable, name string) error {
-	cmd := exec.Command(executable, "supervise", "--root", b.root, name)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008 | 0x00000200, HideWindow: true}
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
 	defer null.Close()
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
-	if err := cmd.Start(); err != nil {
+	cmd, insideJob, err := common.StartOutsideJob(func() *exec.Cmd {
+		cmd := exec.Command(executable, "supervise", "--root", b.root, name)
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: common.DetachedFlags, HideWindow: true}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
+		return cmd
+	})
+	if err != nil {
 		return fmt.Errorf("start Windows supervisor: %w", err)
 	}
 	_ = cmd.Process.Release()
+	if insideJob {
+		fmt.Fprintf(b.stderr, "warning: %s stays in the job object of the program that ran spm, which does not allow leaving it; the service stops if that program ends its job. Run spm from a terminal of your own to avoid this.\n", name)
+	}
 	if err := b.waitSupervisor(name, 5*time.Second); err != nil {
 		return err
 	}

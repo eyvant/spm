@@ -102,13 +102,18 @@ func spawnOutputHolder(l Layout, name string, read windows.Handle, servicePID in
 		return 0, 0, fmt.Errorf("share the output pipe: %w", err)
 	}
 	defer windows.SetHandleInformation(read, windows.HANDLE_FLAG_INHERIT, 0)
-	cmd := exec.Command(executable, "hold-output", "--root", l.Root, name, "--handle", strconv.FormatUint(uint64(read), 10), "--pid", strconv.Itoa(servicePID))
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags:              windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
-		HideWindow:                 true,
-		AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(read)},
-	}
-	if err := cmd.Start(); err != nil {
+	// A supervisor from before spm left the caller's job may still be in
+	// it; the holder must outlive that job as well.
+	cmd, _, err := common.StartOutsideJob(func() *exec.Cmd {
+		cmd := exec.Command(executable, "hold-output", "--root", l.Root, name, "--handle", strconv.FormatUint(uint64(read), 10), "--pid", strconv.Itoa(servicePID))
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			CreationFlags:              common.DetachedFlags,
+			HideWindow:                 true,
+			AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(read)},
+		}
+		return cmd
+	})
+	if err != nil {
 		return 0, 0, fmt.Errorf("start the output holder: %w", err)
 	}
 	pid := cmd.Process.Pid
