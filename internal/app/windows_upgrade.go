@@ -47,6 +47,13 @@ func (b *windowsBackend) upgradeRuntime(components upgradeComponents) error {
 	if !components.supervisor {
 		return errors.Join(errs...)
 	}
+	if !b.system {
+		scopes := []*windowsBackend{b}
+		if system, err := newWindowsBackend(b.stdout, b.stderr, true); err == nil {
+			scopes = append(scopes, system)
+		}
+		letServicesLeave(scopes)
+	}
 	for _, name := range names {
 		config, err := b.readConfig(name)
 		if err != nil {
@@ -69,6 +76,20 @@ func (b *windowsBackend) upgradeRuntime(components upgradeComponents) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// letServicesLeave opens the jobs of the running services in scopes. This spm
+// may run inside any of them, such as a service that updates itself, and the
+// supervisors it starts for the others have to leave that one's job, or they
+// end with it. Whichever service it is, its job opens before the first
+// handoff. A job that cannot be opened is another account's, or gone.
+func letServicesLeave(scopes []*windowsBackend) {
+	for _, b := range scopes {
+		names, _ := b.names()
+		for _, name := range names {
+			_ = supervisor.LetServicesLeave(b.layout(), name)
+		}
+	}
 }
 
 func (b *windowsBackend) upgradeScheduler(names []string) []error {

@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -151,6 +153,47 @@ func TestUpgradeRuntimeReportFile(t *testing.T) {
 
 // A supervisor upgrade hands a running user service to a new supervisor
 // without stopping it: same service process, new supervisor process.
+// A service that updates itself runs spm in its own job, and it may be any of
+// the person's or a Windows service.
+func TestWindowsUpgradeOpensTheJobsOfEveryRunningService(t *testing.T) {
+	user := &windowsBackend{root: localTempDir(t), stdout: io.Discard, stderr: io.Discard}
+	system := &windowsBackend{root: localTempDir(t), system: true, stdout: io.Discard, stderr: io.Discard}
+	jobs := map[string]windows.Handle{}
+	for _, b := range []*windowsBackend{user, system} {
+		for _, name := range []string{"a-service", "z-service", "stopped"} {
+			if err := os.MkdirAll(b.serviceDir(name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(b.configPath(name), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if name == "stopped" {
+				continue
+			}
+			title, err := windows.UTF16PtrFromString(b.layout().JobName(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err := windows.CreateJobObject(nil, title)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer windows.CloseHandle(job)
+			jobs[fmt.Sprintf("%s, system %v", name, b.system)] = job
+		}
+	}
+	letServicesLeave([]*windowsBackend{user, system})
+	for name, job := range jobs {
+		var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+			t.Fatal(err)
+		}
+		if info.BasicLimitInformation.LimitFlags&windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK == 0 {
+			t.Errorf("%s: what it starts cannot leave its job", name)
+		}
+	}
+}
+
 func TestWindowsSupervisorUpgradeHandsServiceOver(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
