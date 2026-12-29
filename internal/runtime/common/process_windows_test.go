@@ -10,12 +10,15 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/eyvant/spm/internal/runtime/wintest"
 )
 
 // An elevated process does not let the same user's ordinary processes open
 // it. It runs all the same: taking it for gone has the recovery task start a
 // second supervisor beside it.
 func TestProcessAliveWithoutPermissionToOpenIt(t *testing.T) {
+	wintest.WithoutDebugPrivilege(t)
 	// No entries: nobody may open the process.
 	descriptor, err := windows.SecurityDescriptorFromString("D:")
 	if err != nil {

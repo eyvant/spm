@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/eyvant/spm/internal/runtime/wintest"
 )
 
 // closedProcess runs a copy of cmd.exe under a name, which no process may
@@ -50,6 +52,7 @@ func closedProcess(t *testing.T, name string) int {
 // ordinary spm, so it is not started twice. A dead supervisor's ID that a
 // process of someone else was given is not a supervisor.
 func TestReadStateOfAnElevatedSupervisor(t *testing.T) {
+	wintest.WithoutDebugPrivilege(t)
 	elevated, stranger := closedProcess(t, "spm-supervisor.exe"), closedProcess(t, "other.exe")
 	layout := Layout{Root: t.TempDir()}
 	if err := os.MkdirAll(layout.ServiceDir("api"), 0o755); err != nil {
