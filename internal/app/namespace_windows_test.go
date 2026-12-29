@@ -55,6 +55,12 @@ func TestWindowsNamespaceNames(t *testing.T) {
 	if got := filepath.Base(b.scheduleDaemonStartupPath()); got != "spm_eyvant-schedule-daemon.lnk" {
 		t.Fatalf("scheduler shortcut = %q", got)
 	}
+	if got := b.recoveryTaskName(); !strings.HasPrefix(got, "spm_eyvant-user-recovery-") {
+		t.Fatalf("recovery task = %q", got)
+	}
+	if got := strings.Join(b.recoveryArguments(), " "); got != "--namespace eyvant __windows-recover --root "+b.root {
+		t.Fatalf("recovery runs %q", got)
+	}
 	if got := b.spmCommand("run", "host"); got != "spm --namespace eyvant run host" {
 		t.Fatalf("suggested command = %q", got)
 	}

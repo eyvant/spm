@@ -25,24 +25,28 @@ const logRestartForce = "RestartForceExitStatus=SIGPIPE\n"
 // linuxSupervisorPath finds spm-supervisor next to spm.
 var linuxSupervisorPath = func() (string, error) { return runtimeExecutable(supervisorRuntime) }
 
-// linuxLogRoot is where Linux services keep their log files:
+// linuxLogRoot is defaultLinuxLogRoot outside tests.
+var linuxLogRoot = defaultLinuxLogRoot
+
+// defaultLinuxLogRoot is where Linux services keep their log files:
 // /var/log/spm for system services, $XDG_STATE_HOME/spm/services (by default
-// ~/.local/state/spm/services) for user services.
-var linuxLogRoot = func(system bool) (string, error) {
+// ~/.local/state/spm/services) for user services, with spm_NAMESPACE for spm
+// in a namespace.
+func defaultLinuxLogRoot(system bool) (string, error) {
 	if system {
-		return "/var/log/spm", nil
+		return "/var/log/" + common.DataDirName(namespace), nil
 	}
 	if state := os.Getenv("XDG_STATE_HOME"); state != "" {
 		if !filepath.IsAbs(state) {
 			return "", errors.New("XDG_STATE_HOME must be an absolute path")
 		}
-		return filepath.Join(state, "spm", "services"), nil
+		return filepath.Join(state, common.DataDirName(namespace), "services"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
-	return filepath.Join(home, ".local", "state", "spm", "services"), nil
+	return filepath.Join(home, ".local", "state", common.DataDirName(namespace), "services"), nil
 }
 
 // linuxLogDir is the directory of a Linux service's log files.
@@ -121,7 +125,7 @@ func logUnitProperties(options startOptions, system bool) string {
 	if system {
 		// systemd creates /var/log/spm/NAME owned by the service's User=,
 		// and keeps it writable under ProtectSystem=.
-		builder.WriteString("LogsDirectory=spm/" + options.name + "\n")
+		builder.WriteString("LogsDirectory=" + common.DataDirName(namespace) + "/" + options.name + "\n")
 	} else {
 		// --sandbox makes the home directory read-only.
 		builder.WriteString("ReadWritePaths=-" + escapeSystemdPath(filepath.Dir(options.logFile)) + "\n")

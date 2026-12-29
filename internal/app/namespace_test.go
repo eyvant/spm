@@ -19,6 +19,24 @@ func useNamespace(t *testing.T, name string) {
 	t.Cleanup(func() { namespace = previous })
 }
 
+// Two installations' services of one name keep separate Linux logs.
+func TestNamespaceLinuxLogs(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	useNamespace(t, "eyvant")
+	if got, err := defaultLinuxLogRoot(true); err != nil || got != "/var/log/spm_eyvant" {
+		t.Errorf("system log root = %q, %v", got, err)
+	}
+	if got, err := defaultLinuxLogRoot(false); err != nil || got != filepath.Join(home, ".local", "state", "spm_eyvant", "services") {
+		t.Errorf("user log root = %q, %v", got, err)
+	}
+	if got := logUnitProperties(startOptions{name: "host", restart: "no"}, true); got != "LogsDirectory=spm_eyvant/host\n" {
+		t.Errorf("unit settings = %q", got)
+	}
+}
+
 func TestParseGlobalOptions(t *testing.T) {
 	t.Setenv(common.NamespaceEnv, "")
 	for _, test := range []struct {

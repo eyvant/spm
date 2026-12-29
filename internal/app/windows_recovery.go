@@ -34,9 +34,9 @@ const windowsUserRecovery = "<TimeTrigger><Repetition><Interval>PT1M</Interval><
 func (b *windowsBackend) recoveryTaskName() string {
 	current, err := user.Current()
 	if err != nil {
-		return "spm-user-recovery" + b.scheduleDaemonRootSuffix()
+		return nativePrefix() + "user-recovery" + b.scheduleDaemonRootSuffix()
 	}
-	return "spm-user-recovery-" + strings.ReplaceAll(current.Uid, "-", "") + b.scheduleDaemonRootSuffix()
+	return nativePrefix() + "user-recovery-" + strings.ReplaceAll(current.Uid, "-", "") + b.scheduleDaemonRootSuffix()
 }
 
 func (b *windowsBackend) recoveryLauncherPath() string {
@@ -56,6 +56,11 @@ func renderWindowsRecoveryTask(launcherPath, principal, logonType string) string
 		"  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Enabled>true</Enabled><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>\n" +
 		"  <Actions Context=\"Author\"><Exec><Command>wscript.exe</Command><Arguments>//B //Nologo " + windowsXMLEscape(windowsQuoteCommand(launcherPath)) + "</Arguments></Exec></Actions>\n" +
 		"</Task>\n"
+}
+
+// recoveryArguments run a recovery in this process's namespace.
+func (b *windowsBackend) recoveryArguments() []string {
+	return append(namespaceArgs(), "__windows-recover", "--root", b.root)
 }
 
 // recoveryTaskExists reports whether the recovery task is registered.
@@ -104,7 +109,7 @@ func (b *windowsBackend) refreshUserRecovery(except string) error {
 	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
 		executable = resolved
 	}
-	if err := writeWindowsHiddenLauncher(b.recoveryLauncherPath(), executable, []string{"__windows-recover", "--root", b.root}); err != nil {
+	if err := writeWindowsHiddenLauncher(b.recoveryLauncherPath(), executable, b.recoveryArguments()); err != nil {
 		return err
 	}
 	if b.recoveryTaskExists() {

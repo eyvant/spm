@@ -270,7 +270,8 @@ Each namespace keeps its own services. Two namespaces may both have a service
 called `agent`, and `list`, `all`, `delete all`, and runtime upgrades see only
 their own. A namespace stores its records in `spm_NAME` instead of `spm`
 (`~/.config/spm_NAME`, `%APPDATA%\spm_NAME`,
-`~/Library/Application Support/spm_NAME`, and the system equivalents), and
+`~/Library/Application Support/spm_NAME`, and the system equivalents), its
+Linux log files likewise (`~/.local/state/spm_NAME`, `/var/log/spm_NAME`), and
 its native names start with `spm_NAME-` instead of `spm-`: systemd units,
 Windows logon shortcuts, scheduled tasks, and Service Control Manager
 services. Its launchd labels start with `com.eyvant.spm_NAME.`. Without a
