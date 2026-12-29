@@ -150,14 +150,14 @@ func (l Layout) ReadState(name string) State {
 		state.Version = StateVersion
 		state.Status = "stopped"
 	}
-	if state.PID > 0 && !common.ProcessAlive(state.PID) {
+	if state.SupervisorPID > 0 && !recordedSupervisorAlive(state.SupervisorPID) {
+		state.SupervisorPID = 0
+	}
+	if state.PID > 0 && !recordedServiceAlive(state) {
 		state.PID = 0
 		if state.Status == "running" || state.Status == "starting" {
 			state.Status = "stopped"
 		}
-	}
-	if state.SupervisorPID > 0 && !common.ProcessAlive(state.SupervisorPID) {
-		state.SupervisorPID = 0
 	}
 	return state
 }

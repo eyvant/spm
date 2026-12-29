@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/eyvant/spm/internal/runtime/common"
+	"github.com/eyvant/spm/internal/runtime/supervisor"
 )
 
 // A user service's supervisor holds the service in a job that ends it when
@@ -131,17 +132,13 @@ func (b *windowsBackend) supervisorGone(name string) (int, bool) {
 
 // windowsIsSupervisorProcess reports whether pid is a running spm
 // supervisor. A killed supervisor's PID can be given to another process.
-// Without permission to look it assumes the process is one.
+// Its program's name is known also without permission to open it, as when the
+// supervisor was started elevated and the recovery task is not.
 func windowsIsSupervisorProcess(pid int) bool {
 	if !windowsProcessAlive(pid) {
 		return false
 	}
-	image, err := windowsProcessImage(pid)
-	if err != nil {
-		return true
-	}
-	base := strings.ToLower(filepath.Base(image))
-	return base == supervisorRuntime+".exe" || base == "spm.exe"
+	return supervisor.IsSupervisorName(common.ProcessName(pid))
 }
 
 // restartsAfterKill reports whether a service's restart policy covers its
