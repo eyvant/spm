@@ -104,7 +104,10 @@ func setKillOnClose(job windows.Handle) error {
 
 func setJobMemoryLimit(job windows.Handle, limit uint64) error {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	// A process the service starts belongs to it unless it asks to leave, as
+	// spm run by the service does for the service it starts, which must not end
+	// with this one.
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
 	if limit != 0 {
 		if uint64(uintptr(limit)) != limit {
 			return fmt.Errorf("job memory limit exceeds address size: %d bytes", limit)
@@ -114,6 +117,27 @@ func setJobMemoryLimit(job windows.Handle, limit uint64) error {
 	}
 	_, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 	return err
+}
+
+// LetServicesLeave gives the job of a running service, which a supervisor of
+// spm v0.6.3 or earlier made, the limits setJobMemoryLimit sets now. Without
+// it an upgrade the service itself runs starts the new supervisor in the job
+// that ends with the service.
+func LetServicesLeave(l Layout, name string) error {
+	job, err := openJob(l, name, jobAllAccess)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(job)
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		return err
+	}
+	limit := uint64(0)
+	if info.BasicLimitInformation.LimitFlags&windows.JOB_OBJECT_LIMIT_JOB_MEMORY != 0 {
+		limit = uint64(info.JobMemoryLimit)
+	}
+	return setJobMemoryLimit(job, limit)
 }
 
 func setJobCPURate(job windows.Handle, rate uint32) error {

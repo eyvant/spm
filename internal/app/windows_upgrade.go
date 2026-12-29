@@ -203,6 +203,11 @@ func (b *windowsBackend) handOver(name string, state windowsServiceState, allowR
 		}
 		defer os.Remove(previous)
 	} else {
+		// This spm may run inside the service, such as one that updates itself.
+		// The new supervisor then has to leave the service's job.
+		if err := supervisor.LetServicesLeave(layout, name); err != nil {
+			return b.unavailable(name, err.Error(), allowRestart)
+		}
 		previousImage, err := windowsProcessImage(state.SupervisorPID)
 		if err != nil {
 			return b.unavailable(name, fmt.Sprintf("locate the running supervisor: %v", err), allowRestart)

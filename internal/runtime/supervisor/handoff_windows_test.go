@@ -4,11 +4,13 @@ package supervisor
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -212,5 +214,79 @@ func TestSuperviseRefusesProcessItCannotTakeOver(t *testing.T) {
 	}
 	if s := l.ReadState(name); s.PID != stranger.Process.Pid {
 		t.Fatalf("Supervise replaced the recorded process: %+v", s)
+	}
+}
+
+// What a service starts ends with it, except what asks to leave, as spm does
+// for a service that a service starts.
+func TestAServicesJobLetsAServiceItStartsLeave(t *testing.T) {
+	for _, limit := range []uint64{0, 1 << 28} {
+		l := handoffLayout(t, "leave")
+		job, err := createJob(l, "leave")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := setJobMemoryLimit(job, limit); err != nil {
+			t.Fatal(err)
+		}
+		if limit != 0 { // as spm v0.6.3 left it, before an upgrade
+			var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+			read := func() {
+				if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read()
+			info.BasicLimitInformation.LimitFlags &^= windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+			if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+				t.Fatal(err)
+			}
+			if err := LetServicesLeave(l, "leave"); err != nil {
+				t.Fatal(err)
+			}
+			read()
+			if uint64(info.JobMemoryLimit) != limit {
+				t.Errorf("the memory limit is now %d", info.JobMemoryLimit)
+			}
+		}
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		executable, _ := os.Executable()
+		service := exec.Command(executable, "--spm-test-starts-services")
+		service.Stdout = write
+		stdin, err := service.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = write.Close()
+		process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(service.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.AssignProcessToJobObject(job, process); err != nil {
+			t.Fatal(err)
+		}
+		_ = windows.CloseHandle(process)
+		_ = stdin.Close() // it is in the job now
+		var belongs, left int
+		if _, err := fmt.Fscan(read, &belongs, &left); err != nil {
+			t.Fatal(err)
+		}
+		_ = read.Close()
+		_ = windows.CloseHandle(job)
+		_ = service.Wait()
+		waitFor(t, "what belongs to the service to end", func() bool { return !alive(belongs) })
+		time.Sleep(200 * time.Millisecond)
+		if !alive(left) {
+			t.Error("the service it started ended with it")
+		}
+		if process, err := os.FindProcess(left); err == nil {
+			_ = process.Kill()
+		}
 	}
 }
